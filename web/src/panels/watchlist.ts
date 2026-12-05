@@ -199,7 +199,8 @@ class Watchlist {
     private editing = false;
     private quotes = new Map<string, Quote>();
     private collapsed = new Set<string>(JSON.parse(localStorage.getItem(lsKey('wl.collapsed')) || '[]') as string[]);
-    private tabsEl = h('div', { class: 'pc-wl-tabs', role: 'tablist' });
+    /** the open tab's name; a click opens the list of tabs */
+    private tabsEl = h('div', { class: 'pc-wl-tabs' });
     /** + and Edit stay put at the end of the tab bar while the tabs scroll */
     private tabActsEl = h('div', { class: 'pc-wl-tabacts' });
     private tabToolsEl = h('div', { class: 'pc-wl-tabtools' });
@@ -705,7 +706,6 @@ class Watchlist {
         this.listEl.scrollTop = 0;
         this.syncLive(this.visible);
         void this.refreshQuotes();
-        this.tabsEl.children[i]?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
 
     private uniqueTitle(base: string, except = -1): string {
@@ -719,34 +719,18 @@ class Watchlist {
         this.tabs.splice(at, 0, { title: this.uniqueTitle('New tab'), items: [], id: newTabId() });
         this.save();
         this.selectTab(at);
-        this.renameTab(this.active);
+        this.renameTab(at);
     }
 
+    /** Rename = Edit mode's name box for that tab, focused and selected. */
     private renameTab(i: number): void {
-        const btn = this.tabsEl.children[i] as HTMLElement | undefined;
-        if (!btn || this.tabs[i]?.owner) return;
-        const input = h('input', { class: 'pc-input pc-wl-tab-rename', value: this.tabs[i].title, maxlength: 40, size: Math.max(6, this.tabs[i].title.length) });
-        let finished = false;
-        const done = (commit: boolean) => {
-            if (finished) return;
-            finished = true;
-            const v = input.value.trim().slice(0, 40);
-            if (commit && v && v !== this.tabs[i].title) {
-                this.tabs[i].title = this.uniqueTitle(v, i);
-                this.save();
-            }
-            this.render();
-        };
-        input.addEventListener('keydown', (e) => {
-            e.stopPropagation();
-            if (e.key === 'Enter') done(true);
-            if (e.key === 'Escape') done(false);
-        });
-        input.addEventListener('input', () => (input.size = Math.max(6, input.value.length)));
-        input.addEventListener('blur', () => done(true));
-        btn.replaceWith(input);
-        input.focus();
-        input.select();
+        if (this.tabs[i]?.owner) return;
+        if (i !== this.active) this.selectTab(i);
+        this.editing = true;
+        this.render();
+        const input = this.tabToolsEl.querySelector<HTMLInputElement>('.pc-wl-tabname');
+        input?.focus();
+        input?.select();
     }
 
     private moveTab(i: number, to: number): void {
@@ -934,7 +918,7 @@ class Watchlist {
                     { class: 'pc-wl-empty' },
                     this.readOnly
                         ? `${this.tab.owner} hasn't put any symbols in “${this.tab.title}” yet.`
-                        : `“${this.tab.title}” is empty. Search above to add symbols${this.ownCount > 1 ? (isTouch() ? ', or move them here from another tab in Edit mode' : ', or drag them here from another tab') : ''}.`,
+                        : `“${this.tab.title}” is empty. Search above to add symbols${this.ownCount > 1 ? ', or move them here from another tab with → in Edit mode' : ''}.`,
                 ),
             );
         }
@@ -945,61 +929,30 @@ class Watchlist {
 
     private collapseKey = (section: string): string => `${this.tab.title}\u0000${section}`;
 
+    private tabBadge(t: Tab): HTMLElement | string {
+        return t.owner ? h('span', { class: 'pc-wl-tab-owner' }, t.owner) : t.shared ? h('span', { class: 'pc-wl-tab-shared', 'aria-label': 'shared' }, SHARE_ICON()) : '';
+    }
+
+    /** The tab picker: the open tab's name; a click lists every tab. */
     private renderTabs(): void {
-        const tabs = this.tabs.map((t, i) => {
-            const n = t.items.filter((x) => x.kind === 'symbol').length;
-            const what = `${n} symbol${n === 1 ? '' : 's'}`;
-            const el = h(
+        const t = this.tab;
+        const n = t.items.filter((x) => x.kind === 'symbol').length;
+        this.tabsEl.replaceChildren(
+            h(
                 'button',
                 {
-                    class: `pc-wl-tab ${i === this.active ? 'is-active' : ''} ${t.owner ? 'is-foreign' : ''}`,
-                    role: 'tab',
-                    'aria-selected': String(i === this.active),
-                    title: t.owner
-                        ? `${t.title} · ${what} · shared by ${t.owner} (read-only)`
-                        : `${t.title} · ${what}${t.shared ? ' · shared with all users' : ''}${isTouch() ? '' : ' — double-click to rename'}`,
-                    onclick: () => (i === this.active && this.editing ? this.renameTab(i) : this.selectTab(i)),
-                    ondblclick: () => this.renameTab(i),
+                    class: `pc-wl-tabpick ${t.owner ? 'is-foreign' : ''}`,
+                    'aria-haspopup': 'listbox',
+                    title: `${t.title} · ${n} symbol${n === 1 ? '' : 's'}${t.owner ? ` · shared by ${t.owner} (read-only)` : ''} — click to switch tab${this.tabs.length > 1 ? ` (${this.tabs.length} tabs)` : ''}`,
+                    onclick: (e: Event) => this.tabMenu(e.currentTarget as HTMLElement),
+                    ondblclick: () => this.renameTab(this.active),
                 },
-                t.title,
-                t.owner ? h('span', { class: 'pc-wl-tab-owner' }, t.owner) : t.shared ? h('span', { class: 'pc-wl-tab-shared', 'aria-label': 'shared' }, SHARE_ICON()) : '',
-            );
-            if (t.owner) {
-                el.addEventListener('dragover', (e) => e.preventDefault()); // a drop here does nothing
-                return el;
-            }
-            // Desktop drag: tabs reorder among themselves; a dragged row dropped on a tab moves there.
-            el.draggable = !isTouch();
-            el.addEventListener('dragstart', (e) => {
-                e.dataTransfer?.setData('text/x-pc-tab', String(i));
-                this.drag = null;
-            });
-            el.addEventListener('dragover', (e) => {
-                e.preventDefault();
-                el.classList.add('is-dropzone');
-            });
-            el.addEventListener('dragleave', () => el.classList.remove('is-dropzone'));
-            el.addEventListener('drop', (e) => {
-                e.preventDefault();
-                el.classList.remove('is-dropzone');
-                const tabFrom = e.dataTransfer?.getData('text/x-pc-tab');
-                if (tabFrom) {
-                    const from = Number(tabFrom);
-                    if (from !== i && !this.tabs[from]?.owner) {
-                        const [moved] = this.tabs.splice(from, 1);
-                        this.tabs.splice(i, 0, moved);
-                        this.save();
-                        this.selectTab(i);
-                    }
-                } else if (this.drag) {
-                    const { from } = this.drag;
-                    this.drag = null;
-                    this.moveToTab(from, i);
-                }
-            });
-            return el;
-        });
-        this.tabsEl.replaceChildren(...tabs);
+                h('span', { class: 'pc-wl-tabpick-name' }, t.title),
+                this.tabBadge(t),
+                h('span', { class: 'pc-wl-tabpick-count' }, String(n)),
+                h('span', { class: 'pc-wl-tabpick-caret', 'aria-hidden': 'true' }, '▾'),
+            ),
+        );
         this.tabActsEl.replaceChildren(
             h('button', { class: 'pc-wl-tab-add', title: 'New tab', onclick: () => this.addTab() }, '+'),
             h(
@@ -1016,7 +969,94 @@ class Watchlist {
                 this.editing ? 'Done' : 'Edit',
             ),
         );
-        requestAnimationFrame(() => this.tabsEl.children[this.active]?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
+    }
+
+    /** The list of tabs under the picker: your own, then other users' shared ones; a filter when there are many. */
+    private tabMenu(btn: HTMLElement): void {
+        if (this.menu?.dataset.index === 'tabs') return this.closeMenu();
+        this.closeMenu();
+        const list = h('div', { class: 'pc-wl-tablist', role: 'listbox' });
+        const filter = h('input', { class: 'pc-input pc-wl-tabfilter', type: 'search', placeholder: 'Find a tab…', spellcheck: 'false' }) as HTMLInputElement;
+        const many = this.tabs.length > 7;
+        const item = (t: Tab, i: number) => {
+            const n = t.items.filter((x) => x.kind === 'symbol').length;
+            return h(
+                'button',
+                {
+                    class: `pc-wl-tab ${i === this.active ? 'is-active' : ''} ${t.owner ? 'is-foreign' : ''}`,
+                    role: 'option',
+                    'aria-selected': String(i === this.active),
+                    'data-tab': i,
+                    title: t.owner ? `Shared by ${t.owner} (read-only)` : t.shared ? 'Shared with all users' : '',
+                    onclick: (e: Event) => {
+                        e.stopPropagation();
+                        this.closeMenu();
+                        this.selectTab(i);
+                    },
+                },
+                h('span', { class: 'pc-wl-tab-check' }, i === this.active ? '✓' : ''),
+                h('span', { class: 'pc-wl-tab-name' }, t.title),
+                this.tabBadge(t),
+                h('span', { class: 'pc-wl-tab-count' }, String(n)),
+            );
+        };
+        const fill = () => {
+            const q = filter.value.trim().toLowerCase();
+            const own: HTMLElement[] = [];
+            const shared: HTMLElement[] = [];
+            this.tabs.forEach((t, i) => {
+                if (q && !t.title.toLowerCase().includes(q) && !(t.owner ?? '').toLowerCase().includes(q)) return;
+                (t.owner ? shared : own).push(item(t, i));
+            });
+            list.replaceChildren(
+                ...own,
+                ...(shared.length ? [h('div', { class: 'pc-wl-menu-head' }, 'Shared with you'), ...shared] : []),
+                ...(!own.length && !shared.length ? [h('div', { class: 'pc-wl-menu-head' }, 'No tab matches')] : []),
+            );
+        };
+        filter.addEventListener('input', fill);
+        filter.addEventListener('keydown', (e) => {
+            e.stopPropagation(); // typing must not open the chart's symbol search
+            if (e.key === 'Escape') this.closeMenu();
+            if (e.key === 'Enter') list.querySelector<HTMLElement>('.pc-wl-tab')?.click();
+        });
+        fill();
+        const menu = h(
+            'div',
+            { class: 'pc-wl-menu pc-wl-tabmenu', 'data-index': 'tabs' },
+            ...(many ? [filter] : []),
+            list,
+            h(
+                'button',
+                {
+                    class: 'pc-wl-tabmenu-new',
+                    onclick: (e: Event) => {
+                        e.stopPropagation();
+                        this.closeMenu();
+                        this.addTab();
+                    },
+                },
+                '+ New tab',
+            ),
+        );
+        this.root.appendChild(menu);
+        const rr = this.root.getBoundingClientRect();
+        const br = btn.getBoundingClientRect();
+        menu.style.left = `${Math.max(4, br.left - rr.left)}px`;
+        menu.style.top = `${br.bottom - rr.top + 2}px`;
+        menu.style.maxHeight = `${Math.max(160, rr.bottom - br.bottom - 12)}px`;
+        this.menu = menu;
+        requestAnimationFrame(() => {
+            if (many && !isTouch()) filter.focus();
+            list.querySelector('.is-active')?.scrollIntoView({ block: 'nearest' });
+        });
+        // Close on a press outside (presses inside — the filter, scrolling — keep it open).
+        const outside = (ev: Event) => {
+            if (menu.isConnected && (menu.contains(ev.target as Node) || btn.contains(ev.target as Node))) return;
+            document.removeEventListener('pointerdown', outside, true);
+            if (menu.isConnected) this.closeMenu();
+        };
+        setTimeout(() => document.addEventListener('pointerdown', outside, true));
     }
 
     /** Edit mode: a strip for the open tab — rename, move left/right, delete. */
@@ -1122,7 +1162,7 @@ class Watchlist {
                     ? 'Drag ≡ to reorder · → moves to another tab'
                     : isTouch()
                       ? 'Swipe to change tab · Edit to rearrange'
-                      : 'Drag rows to reorder or onto a tab · double-click to rename',
+                      : 'Drag rows to reorder · Edit → moves rows to another tab',
             ),
         );
     }
@@ -1176,7 +1216,7 @@ class Watchlist {
                     return;
                 }
                 if (el.classList.contains('pc-wl-tab')) {
-                    const ti = [...this.tabsEl.children].indexOf(el);
+                    const ti = Number(el.dataset.tab);
                     target = ti === this.active || this.tabs[ti]?.owner ? null : { kind: 'tab', index: ti, el };
                     target?.el.classList.add('is-dropzone');
                     return;
