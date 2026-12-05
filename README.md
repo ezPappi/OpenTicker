@@ -2,6 +2,8 @@
 
 A self-hosted, multi-user, TradingView-style charting app that runs **Pine Script® v5/v6 indicators and strategies** and has **server-side alerts**, in Docker.
 
+![OpenTicker: a monthly INTC chart with a Pine indicator below and the Company panel open](docs/screenshot-chart.png)
+
 - **Charts:** [Vela](https://github.com/LuxAlgo/Vela) (Apache-2.0). You get candles and the other chart styles, 70+ built-in indicators, drawing tools, multi-chart layouts, bar replay and keyboard shortcuts.
 - **Pine Script:** [PineTS](https://github.com/LuxAlgo/PineTS) (AGPL-3.0), in the browser and on the server. Native Pine runs with `request.security()` across timeframes, and strategy fills show on the chart.
 - **Data:** Yahoo Finance via [yfinance](https://github.com/ranaroussi/yfinance). That covers Nordic, US and Canadian stocks, indices, FX, crypto and futures. A demo mode with synthetic prices is included.
