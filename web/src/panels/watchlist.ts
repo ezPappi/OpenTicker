@@ -7,7 +7,7 @@
 // symbols after it belong to it. An old list without tabs is read with each section as a tab.
 
 import { registerIcon, registerSidePanel, type WidgetContext } from '@luxalgo/vela/plugin';
-import { api, type Quote, type SymbolRow, type WatchItem } from '../api';
+import { api, type Quote, type SharedTab, type SymbolRow, type WatchItem } from '../api';
 import { indexedTickers } from '../provider';
 import { lsKey } from '../session';
 import { h, ICONS, isTouch } from '../ui';
@@ -44,7 +44,23 @@ type Row = Exclude<WatchItem, { kind: 'tab' }>;
 interface Tab {
     title: string;
     items: Row[];
+    /** stable id: how other users refer to a shared tab */
+    id?: string;
+    /** shared read-only with every user */
+    shared?: boolean;
+    /** set on another user's shared tab: it's read-only here */
+    owner?: string;
 }
+const newTabId = (): string => `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+/** A shared tab's key for the "hidden" list. */
+const sharedKey = (t: { owner?: string; id?: string }): string => `${t.owner}/${t.id}`;
+const HIDDEN_KEY = 'watchlist.hidden-shared';
+const SHARE_ICON = (): HTMLElement => {
+    const el = h('span', { class: 'pc-wl-share-ic', 'aria-hidden': 'true' });
+    el.innerHTML =
+        '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="5.5" cy="5.5" r="2.3"/><path d="M1.5 13.5c.4-2.4 2-3.8 4-3.8s3.6 1.4 4 3.8"/><circle cx="11.3" cy="5" r="1.9"/><path d="M10.6 9.3c1.8-.2 3.4.9 3.9 3.2"/></svg>';
+    return el;
+};
 const DEFAULT_TAB = 'My Watchlist';
 
 /** The stored flat list → tabs. Without tab markers (lists from before tabs), each section becomes a tab. */
@@ -54,7 +70,8 @@ export function parseTabs(items: WatchItem[]): Tab[] {
     let cur: Tab | null = null;
     for (const it of items) {
         if (it.kind === 'tab' || (!hasTabs && it.kind === 'section')) {
-            cur = { title: it.title, items: [] };
+            cur = { title: it.title, items: [], id: (it.kind === 'tab' && it.id) || newTabId() };
+            if (it.kind === 'tab' && it.shared) cur.shared = true;
             tabs.push(cur);
             continue;
         }
@@ -64,11 +81,21 @@ export function parseTabs(items: WatchItem[]): Tab[] {
         }
         cur.items.push(it);
     }
-    if (!tabs.length) tabs.push({ title: DEFAULT_TAB, items: [] });
+    if (!tabs.length) tabs.push({ title: DEFAULT_TAB, items: [], id: newTabId() });
     return tabs;
 }
 
-const flatten = (tabs: Tab[]): WatchItem[] => tabs.flatMap((t) => [{ kind: 'tab', title: t.title } as WatchItem, ...t.items]);
+/** Your own tabs → the stored flat list (other users' shared tabs aren't yours to save). */
+const flatten = (tabs: Tab[]): WatchItem[] =>
+    tabs
+        .filter((t) => !t.owner)
+        .flatMap((t) => [{ kind: 'tab', title: t.title, id: t.id, ...(t.shared ? { shared: true } : {}) } as WatchItem, ...t.items]);
+
+/** Another user's shared tab as a read-only tab here. */
+function fromShared(st: SharedTab): Tab {
+    const items = st.items.filter((i): i is Row => i.kind === 'section' || i.kind === 'symbol');
+    return { title: st.title, items, id: st.id, owner: st.owner };
+}
 
 /** Groups for the screener's list picker: each tab, and each section inside one. */
 export function watchGroups(items: WatchItem[]): { title: string; label: string; tickers: string[] }[] {
@@ -180,6 +207,10 @@ class Watchlist {
     private footEl = h('div', { class: 'pc-wl-foot' });
     private searchInput = h('input', { class: 'pc-input pc-wl-search', type: 'search', placeholder: 'Add symbol — search Yahoo…', spellcheck: 'false' });
     private results = h('div', { class: 'pc-wl-results', hidden: true });
+    /** Which section of the open tab a new symbol goes into (shown when the tab has sections). */
+    private targetSel = h('select', { class: 'pc-input pc-wl-target', title: 'Section new symbols are added to', 'aria-label': 'Add to section' }) as HTMLSelectElement;
+    /** per tab id: the section new symbols go into ('' = top, above the first section) */
+    private targets: Record<string, string> = JSON.parse(localStorage.getItem(lsKey('wl.target')) || '{}') as Record<string, string>;
     private timer: ReturnType<typeof setInterval> | undefined;
     private searchSeq = 0;
     private drag: { from: number; tab: number } | null = null;
@@ -191,6 +222,10 @@ class Watchlist {
     private view: View = loadView();
     /** future symbol → the index tickers it stands in for */
     private futOf = new Map<string, Set<string>>();
+    /** other users' shared tabs this user has hidden ("owner/id") */
+    private hidden = new Set<string>();
+    private sharedAll: SharedTab[] = [];
+    private sharedTick = 0;
     private offStatus: (() => void) | null = null;
     private menu: HTMLElement | null = null;
 
@@ -198,7 +233,7 @@ class Watchlist {
         this.root = h(
             'div',
             { class: 'pc-wl' },
-            h('div', { class: 'pc-wl-searchbox' }, this.searchInput, this.results),
+            h('div', { class: 'pc-wl-searchbox' }, this.searchInput, this.targetSel, this.results),
             h('div', { class: 'pc-wl-tabbar' }, this.tabsEl, this.tabActsEl),
             this.tabToolsEl,
             this.headEl,
@@ -206,16 +241,29 @@ class Watchlist {
             this.footEl,
         );
         this.wireSearch();
+        this.targetSel.addEventListener('change', () => this.setTarget(this.targetSel.value));
         this.wireSwipe();
-        void api.watchlist().then((items) => {
-            this.tabs = parseTabs(items);
+        void Promise.all([
+            api.watchlist(),
+            api.sharedWatchlists().catch(() => [] as SharedTab[]),
+            api.getState(HIDDEN_KEY).catch(() => null),
+        ]).then(([items, shared, hidden]) => {
+            try {
+                for (const k of JSON.parse(hidden || '[]') as string[]) this.hidden.add(k);
+            } catch {
+                /* ignore */
+            }
+            this.sharedAll = shared;
+            this.tabs = [...parseTabs(items), ...this.visibleShared()];
             this.active = Math.min(Math.max(0, this.active), this.tabs.length - 1);
             this.render();
             void this.refreshQuotes();
             this.syncLive(this.visible);
         });
         this.timer = setInterval(() => {
-            if (this.visible && document.visibilityState === 'visible') void this.refreshQuotes();
+            if (!this.visible || document.visibilityState !== 'visible') return;
+            void this.refreshQuotes();
+            if (++this.sharedTick % 2 === 0) void this.refreshShared(); // owners' edits show up within a minute
         }, 30_000);
     }
 
@@ -228,12 +276,88 @@ class Watchlist {
 
     setVisible(v: boolean): void {
         this.visible = v;
-        if (v) void this.refreshQuotes();
+        if (v) {
+            void this.refreshQuotes();
+            void this.refreshShared();
+        }
         this.syncLive(v);
     }
 
     private get tab(): Tab {
         return this.tabs[this.active] ?? this.tabs[0];
+    }
+
+    /** Edit mode on one of your own tabs. */
+    private get canEdit(): boolean {
+        return this.editing && !this.readOnly;
+    }
+
+    /** The open tab is another user's: no adding, removing or reordering here. */
+    private get readOnly(): boolean {
+        return !!this.tab.owner;
+    }
+
+    /** How many of the tabs are this user's own (they come first; shared ones follow). */
+    private get ownCount(): number {
+        return this.tabs.filter((t) => !t.owner).length;
+    }
+
+    private visibleShared(): Tab[] {
+        return this.sharedAll.filter((t) => !this.hidden.has(sharedKey(t))).map(fromShared);
+    }
+
+    /** Re-read other users' shared tabs, keeping the open tab open. */
+    private async refreshShared(): Promise<void> {
+        let shared: SharedTab[];
+        try {
+            shared = await api.sharedWatchlists();
+        } catch {
+            return;
+        }
+        const was = this.tab;
+        const key = was.owner ? sharedKey(was) : null;
+        if (JSON.stringify(shared) === JSON.stringify(this.sharedAll)) return;
+        this.sharedAll = shared;
+        const own = this.tabs.filter((t) => !t.owner);
+        this.tabs = [...own, ...this.visibleShared()];
+        const i = key ? this.tabs.findIndex((t) => t.owner && sharedKey(t) === key) : this.tabs.indexOf(was);
+        this.active = i >= 0 ? i : Math.min(this.active, own.length - 1);
+        if (this.editing && this.tab.owner) this.editing = false;
+        this.render();
+        this.syncLive(this.visible);
+        void this.refreshQuotes();
+    }
+
+    private saveHidden(): void {
+        void api.putState(HIDDEN_KEY, JSON.stringify([...this.hidden])).catch(() => undefined);
+    }
+
+    /** Copy a shared tab into your own tabs, to edit it. */
+    private copyShared(): void {
+        const src = this.tab;
+        const own = this.ownCount;
+        this.tabs.splice(own, 0, { title: this.uniqueTitle(src.title), items: src.items.map((i) => ({ ...i })), id: newTabId() });
+        this.save();
+        this.selectTab(own);
+        this.ctx.toast(`Copied “${src.title}” to your tabs`);
+    }
+
+    private hideShared(): void {
+        const t = this.tab;
+        if (!t.owner) return;
+        this.hidden.add(sharedKey(t));
+        this.saveHidden();
+        this.tabs.splice(this.active, 1);
+        this.selectTab(Math.min(this.active, this.tabs.length - 1));
+        this.ctx.toast(`Hid “${t.title}” from ${t.owner}. ⚙ → Show hidden shared tabs brings it back.`);
+    }
+
+    private showHidden(): void {
+        this.hidden.clear();
+        this.saveHidden();
+        const own = this.tabs.filter((t) => !t.owner);
+        this.tabs = [...own, ...this.visibleShared()];
+        this.render();
     }
 
     // ------------------------------------------------------------ live prices
@@ -412,6 +536,15 @@ class Watchlist {
             radio('two', 'Name above the numbers'),
             radio('one', 'Compact, one line'),
             h('button', { onclick: () => (this.closeMenu(), this.setView({ ...DEFAULT_VIEW })) }, 'Reset to default'),
+            ...(() => {
+                const n = this.sharedAll.filter((t) => this.hidden.has(sharedKey(t))).length;
+                return n
+                    ? [
+                          h('div', { class: 'pc-wl-menu-head' }, 'Shared tabs'),
+                          h('button', { onclick: () => (this.closeMenu(), this.showHidden()) }, `Show hidden shared tabs (${n})`),
+                      ]
+                    : [];
+            })(),
         );
         this.root.appendChild(menu);
         const rr = this.root.getBoundingClientRect();
@@ -486,8 +619,19 @@ class Watchlist {
     }
 
     private add(row: SymbolRow): void {
+        if (this.readOnly) {
+            this.ctx.toast(`“${this.tab.title}” is shared by ${this.tab.owner} and read-only — copy it to your tabs to add symbols`);
+            this.ctx.setSymbol(chartSymbol(row.ticker));
+            return;
+        }
         if (!this.tickers().includes(row.ticker)) {
-            this.tab.items.push({ kind: 'symbol', ticker: row.ticker });
+            const target = this.target();
+            this.tab.items.splice(this.insertIndex(target), 0, { kind: 'symbol', ticker: row.ticker });
+            if (target) {
+                // Make sure it's visible: open the section if it was collapsed.
+                this.collapsed.delete(this.collapseKey(target));
+                localStorage.setItem(lsKey('wl.collapsed'), JSON.stringify([...this.collapsed]));
+            }
             if (row.description) descriptions.set(row.ticker, row.description);
             this.save();
             this.render();
@@ -495,12 +639,61 @@ class Watchlist {
             requestAnimationFrame(() => this.listEl.querySelector(`.pc-wl-row[data-ticker="${CSS.escape(row.ticker)}"]`)?.scrollIntoView({ block: 'nearest' }));
         } else {
             this.ctx.toast(`${row.ticker} is already in “${this.tab.title}”`);
+            requestAnimationFrame(() => this.listEl.querySelector(`.pc-wl-row[data-ticker="${CSS.escape(row.ticker)}"]`)?.scrollIntoView({ block: 'nearest' }));
         }
         if (!indexedTickers.has(row.ticker)) {
             // Remember it for the chart's symbol search on the next load.
             void api.addSymbol({ ticker: row.ticker, description: row.description, type: row.type, prefix: row.prefix }).catch(() => undefined);
         }
         this.ctx.setSymbol(chartSymbol(row.ticker));
+    }
+
+    /** The open tab's sections, in order. */
+    private sections(): string[] {
+        return this.tab.items.flatMap((i) => (i.kind === 'section' ? [i.title] : []));
+    }
+
+    /** The section new symbols go into: the one picked for this tab, else the last (the end of the tab). '' = top. */
+    private target(): string {
+        const secs = this.sections();
+        if (!secs.length) return '';
+        const t = this.targets[this.tab.id ?? ''];
+        return t === '' || (t != null && secs.includes(t)) ? t : secs[secs.length - 1];
+    }
+
+    private setTarget(section: string): void {
+        if (this.tab.id) this.targets[this.tab.id] = section;
+        localStorage.setItem(lsKey('wl.target'), JSON.stringify(this.targets));
+        this.renderTarget();
+    }
+
+    /** Where a symbol added to `section` goes: after that section's last row ('' = above the first section). */
+    private insertIndex(section: string): number {
+        const items = this.tab.items;
+        if (!section) {
+            const first = items.findIndex((i) => i.kind === 'section');
+            return first < 0 ? items.length : first;
+        }
+        const at = items.findIndex((i) => i.kind === 'section' && i.title === section);
+        if (at < 0) return items.length;
+        let j = at + 1;
+        while (j < items.length && items[j].kind !== 'section') j++;
+        return j;
+    }
+
+    /** The section picker beside the search box: only for your own tabs that have sections. */
+    private renderTarget(): void {
+        const secs = this.sections();
+        const show = !this.readOnly && secs.length > 0;
+        this.targetSel.hidden = !show;
+        this.root.classList.toggle('has-target', show);
+        if (!show) return;
+        const cur = this.target();
+        const hasTop = this.tab.items.length > 0 && this.tab.items[0].kind !== 'section';
+        const opts: [string, string][] = [...(hasTop || cur === '' ? [['', 'Top (no section)'] as [string, string]] : []), ...[...new Set(secs)].map((t) => [t, t] as [string, string])];
+        this.targetSel.replaceChildren(...opts.map(([v, label]) => h('option', { value: v, selected: v === cur }, `→ ${label}`)));
+        this.targetSel.value = cur;
+        this.searchInput.placeholder = `Add symbol to ${cur ? `“${cur}”` : 'the top'}…`;
     }
 
     private selectTab(i: number): void {
@@ -516,21 +709,22 @@ class Watchlist {
     }
 
     private uniqueTitle(base: string, except = -1): string {
-        const taken = (t: string) => this.tabs.some((x, i) => i !== except && x.title.toLowerCase() === t.toLowerCase());
+        const taken = (t: string) => this.tabs.some((x, i) => !x.owner && i !== except && x.title.toLowerCase() === t.toLowerCase());
         if (!taken(base)) return base;
         for (let n = 2; ; n++) if (!taken(`${base} ${n}`)) return `${base} ${n}`;
     }
 
     private addTab(): void {
-        this.tabs.push({ title: this.uniqueTitle('New tab'), items: [] });
+        const at = this.ownCount;
+        this.tabs.splice(at, 0, { title: this.uniqueTitle('New tab'), items: [], id: newTabId() });
         this.save();
-        this.selectTab(this.tabs.length - 1);
+        this.selectTab(at);
         this.renameTab(this.active);
     }
 
     private renameTab(i: number): void {
         const btn = this.tabsEl.children[i] as HTMLElement | undefined;
-        if (!btn) return;
+        if (!btn || this.tabs[i]?.owner) return;
         const input = h('input', { class: 'pc-input pc-wl-tab-rename', value: this.tabs[i].title, maxlength: 40, size: Math.max(6, this.tabs[i].title.length) });
         let finished = false;
         const done = (commit: boolean) => {
@@ -556,7 +750,7 @@ class Watchlist {
     }
 
     private moveTab(i: number, to: number): void {
-        if (to < 0 || to >= this.tabs.length || to === i) return;
+        if (to < 0 || to >= this.ownCount || i >= this.ownCount || to === i) return;
         const [t] = this.tabs.splice(i, 1);
         this.tabs.splice(to, 0, t);
         this.save();
@@ -564,13 +758,14 @@ class Watchlist {
     }
 
     private deleteTab(i: number): void {
-        if (this.tabs.length <= 1) return;
+        if (this.ownCount <= 1 || this.tabs[i]?.owner) return;
         this.tabs.splice(i, 1);
         this.save();
         this.selectTab(Math.min(i, this.tabs.length - 1));
     }
 
     private addSection(): void {
+        if (this.readOnly) return;
         this.tab.items.push({ kind: 'section', title: 'New section' });
         this.save();
         this.render();
@@ -580,7 +775,7 @@ class Watchlist {
 
     /** Move a row of the open tab to another tab (at its end). */
     private moveToTab(index: number, tab: number): void {
-        if (tab === this.active || !this.tabs[tab]) return;
+        if (tab === this.active || !this.tabs[tab] || this.tabs[tab].owner || this.readOnly) return;
         const [row] = this.tab.items.splice(index, 1);
         if (!row) return;
         const dest = this.tabs[tab];
@@ -593,7 +788,7 @@ class Watchlist {
     }
 
     private reorder(from: number, to: number): void {
-        if (from === to) return;
+        if (from === to || this.readOnly) return;
         const [moved] = this.tab.items.splice(from, 1);
         this.tab.items.splice(from < to ? to - 1 : to, 0, moved);
         this.save();
@@ -625,7 +820,9 @@ class Watchlist {
                 return;
             }
             this.results.replaceChildren(
-                h('div', { class: 'pc-wl-result-empty' }, `Adds to “${this.tab.title}”`),
+                h('div', { class: 'pc-wl-result-empty' }, this.readOnly
+                        ? `“${this.tab.title}” is read-only — picking opens the chart`
+                        : `Adds to “${this.tab.title}”${this.sections().length ? ` › ${this.target() || 'top'}` : ''}`),
                 ...rows.map((r, i) =>
                     h(
                         'div',
@@ -712,10 +909,13 @@ class Watchlist {
     // ------------------------------------------------------------ render
 
     private render(): void {
-        this.root.classList.toggle('is-editing', this.editing);
+        this.root.classList.toggle('is-editing', this.editing && !this.readOnly);
+        this.root.classList.toggle('is-readonly', this.readOnly);
         this.renderTabs();
         this.renderTabTools();
         this.renderHead();
+        this.renderTarget();
+        if (this.readOnly || !this.sections().length) this.searchInput.placeholder = 'Add symbol — search Yahoo…';
         const rows: HTMLElement[] = [];
         let section = '';
         this.tab.items.forEach((it, index) => {
@@ -732,7 +932,9 @@ class Watchlist {
                 h(
                     'div',
                     { class: 'pc-wl-empty' },
-                    `“${this.tab.title}” is empty. Search above to add symbols${this.tabs.length > 1 ? (isTouch() ? ', or move them here from another tab in Edit mode' : ', or drag them here from another tab') : ''}.`,
+                    this.readOnly
+                        ? `${this.tab.owner} hasn't put any symbols in “${this.tab.title}” yet.`
+                        : `“${this.tab.title}” is empty. Search above to add symbols${this.ownCount > 1 ? (isTouch() ? ', or move them here from another tab in Edit mode' : ', or drag them here from another tab') : ''}.`,
                 ),
             );
         }
@@ -746,18 +948,26 @@ class Watchlist {
     private renderTabs(): void {
         const tabs = this.tabs.map((t, i) => {
             const n = t.items.filter((x) => x.kind === 'symbol').length;
+            const what = `${n} symbol${n === 1 ? '' : 's'}`;
             const el = h(
                 'button',
                 {
-                    class: `pc-wl-tab ${i === this.active ? 'is-active' : ''}`,
+                    class: `pc-wl-tab ${i === this.active ? 'is-active' : ''} ${t.owner ? 'is-foreign' : ''}`,
                     role: 'tab',
                     'aria-selected': String(i === this.active),
-                    title: `${t.title} · ${n} symbol${n === 1 ? '' : 's'}${isTouch() ? '' : ' — double-click to rename'}`,
+                    title: t.owner
+                        ? `${t.title} · ${what} · shared by ${t.owner} (read-only)`
+                        : `${t.title} · ${what}${t.shared ? ' · shared with all users' : ''}${isTouch() ? '' : ' — double-click to rename'}`,
                     onclick: () => (i === this.active && this.editing ? this.renameTab(i) : this.selectTab(i)),
                     ondblclick: () => this.renameTab(i),
                 },
                 t.title,
+                t.owner ? h('span', { class: 'pc-wl-tab-owner' }, t.owner) : t.shared ? h('span', { class: 'pc-wl-tab-shared', 'aria-label': 'shared' }, SHARE_ICON()) : '',
             );
+            if (t.owner) {
+                el.addEventListener('dragover', (e) => e.preventDefault()); // a drop here does nothing
+                return el;
+            }
             // Desktop drag: tabs reorder among themselves; a dragged row dropped on a tab moves there.
             el.draggable = !isTouch();
             el.addEventListener('dragstart', (e) => {
@@ -775,7 +985,7 @@ class Watchlist {
                 const tabFrom = e.dataTransfer?.getData('text/x-pc-tab');
                 if (tabFrom) {
                     const from = Number(tabFrom);
-                    if (from !== i) {
+                    if (from !== i && !this.tabs[from]?.owner) {
                         const [moved] = this.tabs.splice(from, 1);
                         this.tabs.splice(i, 0, moved);
                         this.save();
@@ -811,6 +1021,18 @@ class Watchlist {
 
     /** Edit mode: a strip for the open tab — rename, move left/right, delete. */
     private renderTabTools(): void {
+        // Another user's tab: who shares it, and copy / hide — shown whether or not editing.
+        if (this.readOnly) {
+            this.tabToolsEl.hidden = false;
+            this.tabToolsEl.classList.add('is-foreign');
+            this.tabToolsEl.replaceChildren(
+                h('span', { class: 'pc-wl-tabtools-label pc-wl-foreign-note' }, SHARE_ICON(), ` Shared by ${this.tab.owner} · read-only`),
+                h('button', { class: 'pc-btn', title: 'Make your own copy of this tab, to edit', onclick: () => this.copyShared() }, 'Copy to my tabs'),
+                h('button', { class: 'pc-btn', title: 'Hide this tab (⚙ → Show hidden shared tabs brings it back)', onclick: () => this.hideShared() }, 'Hide'),
+            );
+            return;
+        }
+        this.tabToolsEl.classList.remove('is-foreign');
         this.tabToolsEl.hidden = !this.editing;
         if (!this.editing) return this.tabToolsEl.replaceChildren();
         const i = this.active;
@@ -838,8 +1060,8 @@ class Watchlist {
             'button',
             {
                 class: 'pc-btn pc-wl-tabdel',
-                title: this.tabs.length > 1 ? 'Delete this tab and its symbols' : 'The last tab can’t be deleted',
-                disabled: this.tabs.length <= 1,
+                title: this.ownCount > 1 ? 'Delete this tab and its symbols' : 'The last tab can’t be deleted',
+                disabled: this.ownCount <= 1,
                 onclick: () => {
                     const n = this.tickers().length;
                     if (!armed && n) {
@@ -862,19 +1084,41 @@ class Watchlist {
             h('span', { class: 'pc-wl-tabtools-label' }, 'Tab'),
             name,
             h('button', { class: 'pc-btn pc-icon-btn', title: 'Move tab left', disabled: i === 0, onclick: () => this.moveTab(i, i - 1) }, '‹'),
-            h('button', { class: 'pc-btn pc-icon-btn', title: 'Move tab right', disabled: i === this.tabs.length - 1, onclick: () => this.moveTab(i, i + 1) }, '›'),
+            h('button', { class: 'pc-btn pc-icon-btn', title: 'Move tab right', disabled: i >= this.ownCount - 1, onclick: () => this.moveTab(i, i + 1) }, '›'),
+            h(
+                'button',
+                {
+                    class: `pc-btn pc-wl-share ${this.tab.shared ? 'is-on' : ''}`,
+                    'aria-pressed': String(!!this.tab.shared),
+                    title: this.tab.shared
+                        ? 'Shared: every user sees this tab read-only and gets your changes. Click to stop sharing.'
+                        : 'Share this tab read-only with every user; they get your changes as you make them',
+                    onclick: () => {
+                        const t = this.tab;
+                        t.shared = !t.shared;
+                        t.id ??= newTabId();
+                        this.save();
+                        this.render();
+                        this.ctx.toast(t.shared ? `“${t.title}” is shared with all users (read-only)` : `“${t.title}” is private again`);
+                    },
+                },
+                SHARE_ICON(),
+                this.tab.shared ? ' Shared' : ' Share',
+            ),
             del,
         );
     }
 
     private renderFoot(): void {
         this.footEl.replaceChildren(
-            h('button', { class: 'pc-btn', onclick: () => this.addSection() }, '+ Section'),
+            this.readOnly ? '' : h('button', { class: 'pc-btn', onclick: () => this.addSection() }, '+ Section'),
             this.liveDot,
             h(
                 'span',
                 { class: 'pc-wl-hint' },
-                this.editing
+                this.readOnly
+                    ? `Changes ${this.tab.owner} makes show up here`
+                    : this.editing
                     ? 'Drag ≡ to reorder · → moves to another tab'
                     : isTouch()
                       ? 'Swipe to change tab · Edit to rearrange'
@@ -885,7 +1129,7 @@ class Watchlist {
 
     /** Desktop HTML5 drag between rows (outside Edit mode). */
     private dnd(el: HTMLElement, index: number): void {
-        if (isTouch() || this.editing) return;
+        if (isTouch() || this.editing || this.readOnly) return;
         el.draggable = true;
         el.addEventListener('dragstart', (e) => {
             this.drag = { from: index, tab: this.active };
@@ -933,7 +1177,7 @@ class Watchlist {
                 }
                 if (el.classList.contains('pc-wl-tab')) {
                     const ti = [...this.tabsEl.children].indexOf(el);
-                    target = ti === this.active ? null : { kind: 'tab', index: ti, el };
+                    target = ti === this.active || this.tabs[ti]?.owner ? null : { kind: 'tab', index: ti, el };
                     target?.el.classList.add('is-dropzone');
                     return;
                 }
@@ -968,7 +1212,7 @@ class Watchlist {
 
     /** Edit mode: → opens a list of the other tabs to move the row to. */
     private moveButton(index: number): HTMLElement | null {
-        if (this.tabs.length < 2) return null;
+        if (this.ownCount < 2 || this.readOnly) return null;
         return h(
             'button',
             {
@@ -985,7 +1229,7 @@ class Watchlist {
                         { class: 'pc-wl-menu', 'data-index': index },
                         h('div', { class: 'pc-wl-menu-head' }, 'Move to'),
                         ...this.tabs.flatMap((t, ti) =>
-                            ti === this.active
+                            ti === this.active || t.owner
                                 ? []
                                 : [
                                       h(
@@ -1035,11 +1279,11 @@ class Watchlist {
     }
 
     private renderSection(title: string, index: number): HTMLElement {
-        const collapsed = !this.editing && this.collapsed.has(this.collapseKey(title));
+        const collapsed = !this.canEdit && this.collapsed.has(this.collapseKey(title));
         const titleEl = h('span', { class: 'pc-wl-section-title' }, title);
         const el = h('div', { class: 'pc-wl-section', 'data-index': index });
         el.append(
-            this.editing
+            this.canEdit
                 ? this.handle(el, index)
                 : h(
                       'button',
@@ -1057,8 +1301,24 @@ class Watchlist {
                       collapsed ? '▸' : '▾',
                   ),
             titleEl,
-            ...(this.editing ? [this.moveButton(index) ?? ""] : []),
-            this.removeButton(index, 'Remove section (keeps its symbols)'),
+            this.readOnly || this.canEdit
+                ? ''
+                : h(
+                      'button',
+                      {
+                          class: `pc-wl-sec-add ${this.target() === title ? 'is-target' : ''}`,
+                          title: `Add symbols to “${title}”`,
+                          onclick: (e: Event) => {
+                              e.stopPropagation();
+                              this.setTarget(title);
+                              this.render();
+                              this.searchInput.focus();
+                          },
+                      },
+                      '+',
+                  ),
+            ...(this.canEdit ? [this.moveButton(index) ?? ""] : []),
+            this.readOnly ? '' : this.removeButton(index, 'Remove section (keeps its symbols)'),
         );
         const rename = () => {
             const input = h('input', { class: 'pc-input pc-wl-rename', value: title, maxlength: 80 });
@@ -1084,7 +1344,7 @@ class Watchlist {
             input.select();
         };
         titleEl.addEventListener('dblclick', rename);
-        if (this.editing) titleEl.addEventListener('click', rename);
+        if (this.canEdit) titleEl.addEventListener('click', rename);
         this.dnd(el, index);
         return el;
     }
@@ -1098,12 +1358,12 @@ class Watchlist {
             'data-ticker': ticker,
             'data-index': index,
             title: desc ? `${ticker} — ${desc}` : ticker,
-            onclick: () => !this.editing && this.ctx.setSymbol(chartSymbol(ticker)),
+            onclick: () => !this.canEdit && this.ctx.setSymbol(chartSymbol(ticker)),
         });
         const nums = h('div', { class: 'pc-wl-nums' }, ...this.cells(q));
         const delay = q?.delay ? h('span', { class: 'pc-wl-delay', title: `Prices from this exchange are ${q.delay} minutes delayed` }, `${q.delay}m`) : '';
         el.append(
-            ...(this.editing ? [this.handle(el, index)] : []),
+            ...(this.canEdit ? [this.handle(el, index)] : []),
             two
                 ? h(
                       'div',
@@ -1113,8 +1373,8 @@ class Watchlist {
                   )
                 : h('span', { class: 'pc-wl-col-sym' }, h('span', { class: 'pc-wl-ticker' }, ticker, delay), h('span', { class: 'pc-wl-desc' }, desc)),
             ...(two ? [] : [nums]),
-            ...(this.editing ? [this.moveButton(index) ?? ""] : []),
-            this.removeButton(index, `Remove from “${this.tab.title}”`),
+            ...(this.canEdit ? [this.moveButton(index) ?? ""] : []),
+            this.readOnly ? '' : this.removeButton(index, `Remove from “${this.tab.title}”`),
         );
         this.dnd(el, index);
         return el;

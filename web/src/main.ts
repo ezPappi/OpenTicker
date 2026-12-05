@@ -53,6 +53,10 @@ async function boot(): Promise<void> {
         layout: '1', // one chart to start; the layout menu splits it into a grid
         symbol: 'OSEBX.OL',
         timeframe: 'D',
+        // The timeframe menu. Vela's default stops at 1/5/15/30/60/240; Yahoo's bars are
+        // aggregated on the server, so any multiple of 1m/5m/15m/30m/1h works (and you can
+        // still type any other number on the chart).
+        timeframes: ['1', '2', '3', '5', '10', '15', '30', '45', '60', '120', '180', '240', 'D', 'W', 'M', '3M', '12M'],
         theme: 'dark',
         live: true,
         timezone: 'exchange', // each chart in its own market's time, like TradingView

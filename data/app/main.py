@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -456,14 +457,52 @@ async def watchlist_get(user: User) -> list:
     return json.loads(v) if v else seed.default_watchlist()
 
 
+_TAB_ID = re.compile(r"[A-Za-z0-9_-]{1,40}")
+
+
+@app.get("/api/watchlist/shared")
+async def watchlist_shared(user: User) -> list:
+    """Tabs other users have shared (read-only), with their sections and symbols."""
+    out: list[dict] = []
+    for u in store.users_list():
+        if u["id"] == user.get("id") or u.get("disabled"):
+            continue
+        raw = store.kv_get(_ukey(u, "watchlist"))
+        if not raw:
+            continue
+        try:
+            items = json.loads(raw)
+        except ValueError:
+            continue
+        cur: dict | None = None
+        for it in items if isinstance(items, list) else []:
+            if not isinstance(it, dict):
+                continue
+            if it.get("kind") == "tab":
+                cur = None
+                if it.get("shared") and it.get("id"):
+                    cur = {"id": it["id"], "title": it.get("title", ""), "owner": u["username"], "items": []}
+                    out.append(cur)
+            elif cur is not None and it.get("kind") in ("section", "symbol"):
+                cur["items"].append(it)
+    return out
+
+
 @app.put("/api/watchlist")
 async def watchlist_put(user: User, items: list = Body(...)) -> dict:
     clean = []
     for it in items[:2000]:
         if not isinstance(it, dict):
             continue
-        if it.get("kind") in ("tab", "section") and isinstance(it.get("title"), str):
-            clean.append({"kind": it["kind"], "title": it["title"][:80]})
+        if it.get("kind") == "tab" and isinstance(it.get("title"), str):
+            tab: dict = {"kind": "tab", "title": it["title"][:80]}
+            if isinstance(it.get("id"), str) and _TAB_ID.fullmatch(it["id"]):
+                tab["id"] = it["id"]
+                if it.get("shared") is True:
+                    tab["shared"] = True  # sharing needs a stable id: it's how others refer to the tab
+            clean.append(tab)
+        elif it.get("kind") == "section" and isinstance(it.get("title"), str):
+            clean.append({"kind": "section", "title": it["title"][:80]})
         elif it.get("kind") == "symbol" and isinstance(it.get("ticker"), str):
             clean.append({"kind": "symbol", "ticker": it["ticker"][:40]})
     store.kv_put(_ukey(user, "watchlist"), json.dumps(clean))

@@ -229,6 +229,45 @@ body.is-demo .pc-attribution::after {
 .pc-wl-search {
     width: 100%;
 }
+.pc-wl.has-target .pc-wl-searchbox {
+    display: flex;
+    gap: 6px;
+}
+.pc-wl.has-target .pc-wl-search {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+.pc-wl-target {
+    flex: 0 1 auto;
+    max-width: 45%;
+    min-width: 0;
+    text-overflow: ellipsis;
+}
+.pc-wl-target[hidden] {
+    display: none;
+}
+.pc-wl-sec-add {
+    margin-left: auto;
+    padding: 0 6px;
+    font: inherit;
+    font-size: 15px;
+    line-height: 1;
+    color: var(--pc-muted);
+    background: none;
+    border: 0;
+    cursor: pointer;
+    visibility: hidden;
+}
+.pc-wl-section:hover .pc-wl-sec-add,
+.pc-wl-sec-add.is-target {
+    visibility: visible;
+}
+.pc-wl-sec-add.is-target {
+    color: var(--pc-accent);
+}
+.pc-wl-sec-add:hover {
+    color: var(--pc-text);
+}
 .pc-wl-results {
     position: absolute;
     left: 8px;
@@ -474,6 +513,34 @@ body.is-demo .pc-attribution::after {
     box-shadow: none;
     background: color-mix(in srgb, var(--pc-accent) 22%, transparent);
     border-radius: 4px 4px 0 0;
+}
+.pc-wl-tab-owner {
+    margin-left: 5px;
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--pc-muted);
+}
+.pc-wl-tab.is-foreign {
+    font-style: italic;
+}
+.pc-wl-share-ic {
+    display: inline-flex;
+    vertical-align: -1px;
+}
+.pc-wl-tab-shared {
+    margin-left: 5px;
+    color: var(--pc-accent);
+}
+.pc-wl-share.is-on {
+    color: var(--pc-accent);
+    border-color: var(--pc-accent);
+}
+.pc-wl-tabtools.is-foreign {
+    flex-wrap: wrap;
+}
+.pc-wl-foreign-note {
+    flex: 1 1 auto;
+    font-size: 12px;
 }
 .pc-wl-tab-rename {
     align-self: center;
@@ -1926,6 +1993,11 @@ body.is-demo .pc-about::after {
 
 /* Things that appear on hover need to be visible without a mouse. */
 @media (hover: none) {
+    .pc-wl-sec-add {
+        visibility: visible;
+        padding: 4px 8px;
+        font-size: 18px;
+    }
     .pc-wl-x {
         visibility: visible;
         opacity: 0.6;

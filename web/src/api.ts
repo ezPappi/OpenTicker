@@ -106,7 +106,18 @@ export interface AlertEvent {
     seen: number;
 }
 
-export type WatchItem = { kind: 'tab'; title: string } | { kind: 'section'; title: string } | { kind: 'symbol'; ticker: string };
+export type WatchItem =
+    | { kind: 'tab'; title: string; id?: string; shared?: boolean }
+    | { kind: 'section'; title: string }
+    | { kind: 'symbol'; ticker: string };
+
+/** A watchlist tab another user shares read-only. */
+export interface SharedTab {
+    id: string;
+    title: string;
+    owner: string;
+    items: WatchItem[];
+}
 
 export class HttpError extends Error {
     constructor(
@@ -169,6 +180,7 @@ export const api = {
     symbols: () => req<SymbolRow[]>('/api/symbols'),
     addSymbol: (s: SymbolRow) => req<SymbolRow>('/api/symbols', { method: 'POST', body: JSON.stringify(s) }),
     search: (text: string) => req<SymbolRow[]>(`/api/search?q=${q(text)}`),
+    sharedWatchlists: () => req<SharedTab[]>('/api/watchlist/shared'),
     quotes: (tickers: string[]) => req<Quote[]>(`/api/quotes?symbols=${tickers.map(q).join(',')}`),
 
     scripts: () => req<SavedScript[]>('/api/scripts'),
