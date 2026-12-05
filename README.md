@@ -6,6 +6,8 @@ A self-hosted, multi-user, TradingView-style charting app that runs **Pine Scrip
 
 ![OpenTicker: a daily AEC chart with moving averages and earnings markers, next to the Pine Screener running the Minervini Trend Template over the S&P 500](docs/screenshot-chart-2.png)
 
+![OpenTicker: the saved "US Indices" layout, a 2×2 grid of monthly Dow Jones, S&P 500, Russell 2000 and NASDAQ 100 charts, each with a Pine indicator](docs/screenshot-chart-3.png)
+
 - **Charts:** [Vela](https://github.com/LuxAlgo/Vela) (Apache-2.0). You get candles and the other chart styles, 70+ built-in indicators, drawing tools, multi-chart layouts, bar replay and keyboard shortcuts.
 - **Pine Script:** [PineTS](https://github.com/LuxAlgo/PineTS) (AGPL-3.0), in the browser and on the server. Native Pine runs with `request.security()` across timeframes, and strategy fills show on the chart.
 - **Data:** Yahoo Finance via [yfinance](https://github.com/ranaroussi/yfinance). That covers Nordic, US and Canadian stocks, indices, FX, crypto and futures. A demo mode with synthetic prices is included.
