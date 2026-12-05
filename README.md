@@ -1,0 +1,148 @@
+# OpenTicker
+
+A self-hosted, multi-user, TradingView-style charting app that runs **Pine Script® v5/v6 indicators and strategies** and has **server-side alerts**, in Docker.
+
+- **Charts:** [Vela](https://github.com/LuxAlgo/Vela) (Apache-2.0). You get candles and the other chart styles, 70+ built-in indicators, drawing tools, multi-chart layouts, bar replay and keyboard shortcuts.
+- **Pine Script:** [PineTS](https://github.com/LuxAlgo/PineTS) (AGPL-3.0), in the browser and on the server. Native Pine runs with `request.security()` across timeframes, and strategy fills show on the chart.
+- **Data:** Yahoo Finance via [yfinance](https://github.com/ranaroussi/yfinance). That covers Nordic, US and Canadian stocks, indices, FX, crypto and futures. A demo mode with synthetic prices is included.
+- **Accounts:** local users with an admin. Each user's layouts, drawings, watchlist, Pine scripts and alerts are private. A script can be marked **Shared** so the other users can use it read-only.
+- **Company information:** a **Company** panel with the profile and key statistics, income statement, balance sheet and cash flow (annual and quarterly), analyst ratings, price targets and estimates, and regulatory filings from the SEC (US companies, and Nordic/Canadian companies with a US listing).
+- **Pine Screener:** run any Pine script over a list of symbols (your watchlist sections, S&P 500, Nasdaq-100, S&P/TSX 60, OMX 30/25 indices, the largest companies per exchange, or your own list) and filter on its plots and `alertcondition()`s — like TradingView's Pine Screener. Screens can be saved.
+- **Corporate events on the chart:** dividends, earnings reports (with EPS estimate vs reported) and splits as markers above the time axis. Hover for the numbers, click for details, switch them on and off per kind.
+- **Phones and tablets:** the touch layout switches on automatically on small screens, and OpenTicker can be installed on the home screen as an app (iOS and Android).
+- **Alerts:** price levels, or the `alertcondition()` / `alert()` calls of any Pine indicator. They're evaluated on the server around the clock and delivered **in the app** (with desktop notifications), by **email** and by **webhook**.
+
+```
+browser ──► web (nginx: app + /api proxy, optional basic auth)
+              └─/api──► data   (FastAPI: accounts, scripts, layouts, alerts, Yahoo cache, email/webhooks) ── SQLite
+                          ▲
+                engine ───┘     (Node + PineTS: evaluates every active alert every 15 s)
+```
+
+## Quick start
+
+For a production install behind an existing nginx with HTTPS, follow **[DEPLOY.md](DEPLOY.md)**.
+
+
+```bash
+cp .env.example .env          # set OPENTICKER_BIND=0.0.0.0 to reach it from your LAN; add SMTP for email alerts
+docker compose up -d --build
+```
+
+Open `http://<host>:8080`. The **first account you create becomes the administrator**, and adds the other users under **Account** (the person icon at the bottom right).
+
+To try it without Yahoo, set `OPENTICKER_SOURCE=demo` in `.env`. Prices are then synthetic, and the footer says so.
+
+**Exposure:** the app has its own logins, rate-limited and with scrypt-hashed passwords. Still, put it behind your reverse proxy with TLS before exposing it to the internet. Session cookies are marked `Secure` automatically when the request came over HTTPS. If you also want a gate in front of the login page, set `BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`.
+
+## Using it
+
+| | |
+|---|---|
+| **Symbol** | Type a letter on the chart, or click the symbol name. The search covers every listed stock and ETF in the US (Nasdaq, NYSE, NYSE American/Arca, Cboe), Canada (TSX, TSX Venture) and on the Oslo, Stockholm, Copenhagen and Helsinki exchanges. The lists are refreshed daily, and **new symbols show up after a page reload**. Anything else on Yahoo can be found with the watchlist's **Add symbol** box, which searches Yahoo live. Tickers are Yahoo's: `EQNR.OL`, `VOLV-B.ST`, `NOVO-B.CO`, `NOKIA.HE`, `SHOP.TO`, `^GSPC`, `EURNOK=X`, `BTC-USD`, `BZ=F`. |
+| **Timeframe** | Type a number on the chart (`5`, `60`, `240`, `D`, `W`, `M`). Intervals Yahoo lacks are built from finer bars. |
+| **Pine Editor** | Top-bar button. **Ctrl+S** saves. **Ctrl+Enter** saves and adds the script to the chart, or updates it if it's already there. Tick **Shared** to share a script. Someone else's shared script is read-only: **Save** makes your own copy. |
+| **Edit a script on the chart** | The **</>** button on its legend row. |
+| **Create an alert** | The **Alert** button in the top bar, or right-click the chart or the price scale and choose **Add alert at this price…**. |
+| **See alerts** | The alarm-clock icon on the right shows your alerts (pause, edit, delete) and the **Log** of everything that fired. Click **Enable desktop notifications** once per browser. |
+| **Company** | The building icon on the right. It follows the active chart: **Overview** (profile, key statistics, upcoming earnings and dividends), **Financials** (statements, annual or quarterly, with TTM; hover a number for the change vs the previous period), **Analysis** (rating, price target, estimates, earnings surprises, upgrades/downgrades) and **Filings** (SEC filings, filterable by type, with links to the documents). For Nordic and Canadian companies without SEC filings it links to the exchange's announcement archive. |
+| **Pine Screener** | The funnel icon on the right. Pick a list, a Pine script and a timeframe, press **Scan**. Each plot of the script becomes a column and each `alertcondition()` a ✓ column. **+ Filter** adds conditions: greater/less than, between, crosses (up/down) another column or a value, or an alert condition is true. **⋯** sets how many bars back a cross or condition may be ("within N bars"), whether to ignore the forming bar, and how much history to load. Click a row to open it on the chart; click a column header to sort. **Save as…** keeps the screen. The four *Screener: …* example scripts (moving averages, momentum, volume & volatility, trend template) are made for it, but any indicator works. Scans run in your browser (a few symbols in parallel); the server only serves the bars. The first scan of a list fetches each symbol from Yahoo, so a 500-symbol list takes a few minutes the first time and seconds afterwards. |
+| **Events on the chart** | Dividends (**D**), earnings (**E**, orange when upcoming) and splits (**S**) sit on a lane above the time axis. Hover a marker for the amount or EPS vs estimate, click it for details. The calendar icon at the bottom of the right toolbar hides or shows them; chart settings → **Events** switches each kind on or off. |
+| **On a phone** | Open the site and log in: below ~640 px (or ~920 px on a touch screen) the chart gets one bottom bar (symbol, timeframe, indicators, drawings, **⋮** and settings). Everything else — Watchlist, Alerts, Company, Pine Screener, Pine Editor, Alert, Account and the events switch — is in the **⋮** menu. Pinch to zoom, drag to pan, long-press to read values, double-tap a pane to maximize it. **Install it as an app:** on iPhone/iPad, Safari → Share → *Add to Home Screen*; on Android, Chrome → ⋮ → *Install app* (or *Add to Home screen*). It then opens full screen without the browser bars and shows an offline page when there's no connection. The site must be on https (it is behind your certbot setup). |
+| **Account** | The person icon: your email for alerts, password, log out. Admins also manage users there. |
+
+## Alerts
+
+**Price alerts:** crossing, crossing up, crossing down, greater than or less than a level, triggered **only once** or **every time**. They're checked against 1-minute bars (the highs and lows since the last check count, so a quick spike through the level isn't missed). If a symbol has no 1-minute data, daily bars are used.
+
+**Pine alerts:** pick an indicator on the chart as the condition source, then one of its `alertcondition()` titles, or **Any alert() function call**. The alert stores a copy of the script and of the indicator's current input values, like TradingView does. Editing the script later doesn't change existing alerts: edit the alert, or create a new one. Triggers:
+
+- **Only once:** the first time the condition is true, then the alert stops.
+- **Once per bar:** at most once per bar, as soon as the condition is true on the forming bar.
+- **Once per bar close:** when a bar closes with the condition true.
+- For `alert()` calls, the frequency is whatever the script passes (`alert.freq_once_per_bar`, `…_close`, `…_all`).
+
+**Messages** can use `{{ticker}}`, `{{exchange}}`, `{{interval}}`, `{{open}}`, `{{high}}`, `{{low}}`, `{{close}}`, `{{volume}}`, `{{time}}`, `{{timenow}}` and `{{alert_name}}`. For a Pine alert, leave the message empty to use the script's own `alertcondition()` / `alert()` text, whose placeholders are filled in too.
+
+**Delivery:**
+
+- **In the app:** a toast, the Log tab and a badge, plus a desktop notification if enabled. The page checks every 15 seconds.
+- **Email:** set `SMTP_*` in `.env`. Each user enters their own address under Account, and **Send test email** checks the setup.
+- **Webhook:** the message is POSTed to the URL. If the message is valid JSON it's sent as `application/json`, otherwise as `text/plain`, just like TradingView. The dialog has a **Test** button.
+
+Home Assistant example: create an automation with a *Webhook* trigger (id `openticker`). Use `http://homeassistant.local:8123/api/webhook/openticker` as the URL and this as the message:
+
+```json
+{"symbol": "{{ticker}}", "price": "{{close}}", "alert": "{{alert_name}}", "time": "{{time}}"}
+```
+
+The automation then reads `trigger.json.symbol` and the other fields.
+
+## Limitations
+
+- **Yahoo data is unofficial.** It's delayed for most exchanges and rate-limited. If charts or alerts stop updating, `docker compose logs data` shows why, and updating `yfinance` in `data/requirements.txt` is the usual fix. The data service caches per symbol, so many users and alerts on one symbol cost a single upstream request.
+- **Alerts aren't tick-accurate.** They're checked every `ENGINE_INTERVAL_SECONDS` (15 by default) against delayed data, so expect delays from seconds to minutes. Don't use them for anything time-critical.
+- **"Once per bar close" on daily, weekly or monthly bars** fires when the next bar appears, or 24 hours after the bar opened (UTC). Market close times aren't modelled.
+- **Intraday history starts with Yahoo's window and grows from there.** Yahoo keeps 1-minute bars for 30 days, 5–30-minute bars for 60 days and 1-hour bars for 2 years. OpenTicker saves every intraday bar it gets in an **archive** (`var/archive.db`). Once a day it also tops up every symbol that is in someone's watchlist, has an alert, or was charted intraday in the last 30 days. Scrolling back past Yahoo's window reads from the archive, so 15-minute history grows by a day every day from when you install it. It can't recover the past, and symbols nobody follows may have gaps. A Pine alert's script sees the last `ENGINE_BARS` bars (800 by default).
+- **Pine compatibility is high but not 100%.** Drawing-heavy scripts are the most likely to differ. A script that fails in an alert stops that alert and logs the error. TradingView library `import`s aren't wired up.
+- **Company data comes from Yahoo too.** Coverage is good for US and large Nordic/Canadian companies and thinner for small caps: Yahoo has about 4–5 years of annual and 5–8 quarters of quarterly statements, and many small Nordic companies have no analyst data there. Figures are cached for up to 12 hours. Filings come straight from SEC EDGAR. Oslo, Stockholm, Copenhagen, Helsinki and SEDAR+ have no free public API for announcements, so the panel links to their archives instead.
+- **Screener lists:** the S&P 500 and the "largest by market cap" lists update daily. Nasdaq-100, S&P/TSX 60 and the OMX 30/25 lists are snapshots (dates shown in the list picker); tickers that have left an index show "no data". There's no OBX/OSEBX constituent list — use **Oslo Børs — 100 largest** or a watchlist section.
+- **Regular session only.** No pre- or post-market data.
+
+## Configuration (`.env`)
+
+| Variable | Default | |
+|---|---|---|
+| `OPENTICKER_BIND` / `OPENTICKER_PORT` | `127.0.0.1` / `8080` | Where the web UI listens on the host. |
+| `OPENTICKER_PUBLIC_URL` | empty | Your URL, used for the link in alert emails. |
+| `OPENTICKER_SOURCE` | `yahoo` | `yahoo` or `demo`. |
+| `OPENTICKER_ARCHIVE` | `5m,15m,30m,1h` | Intraday intervals to archive. Add `1m` for 1-minute bars (roughly 3× the space). Empty turns the archive off. Rough disk use per stock symbol and year: ~2–3 MB without 1m, ~10 MB with it. Crypto (24/7) uses about 4× more. Status: `/api/archive`. |
+| `OPENTICKER_UNIVERSE` | `true` | Fetch the daily symbol lists (Nasdaq Trader, TMX, Yahoo screener) for the symbol search. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | email off | `SMTP_SECURITY` is `starttls` (587), `ssl` (465) or `none`. |
+| `OPENTICKER_SCREENER_LISTS` | `true` | Refresh the screener's lists daily (S&P 500 from the open `datasets/s-and-p-500-companies` dataset on GitHub, largest companies per exchange from Yahoo's screener). |
+| `SEC_USER_AGENT` | `OpenTicker <host> <SMTP_FROM address>` | Who OpenTicker says it is when it fetches filings from SEC EDGAR. The SEC requires a name and a contact email, and blocks anonymous requests. |
+| `WEBHOOK_ALLOW_PRIVATE` | `true` | `false` refuses webhooks to private/LAN addresses. |
+| `WEBHOOK_ALLOWED_HOSTS` | empty | Comma-separated list of the only hosts webhooks may reach. |
+| `ENGINE_INTERVAL_SECONDS` | `15` | How often alerts are evaluated. |
+| `ENGINE_BARS` | `800` | Bars a Pine alert script runs over. |
+| `OPENTICKER_MAX_ALERTS` | `100` | Alerts per user. |
+| `OPENTICKER_COOKIE_SECURE` | `auto` | `true` forces `Secure` cookies. |
+| `BASIC_AUTH_USER` / `BASIC_AUTH_PASSWORD` | empty | Optional extra gate in nginx. |
+
+## Security notes
+
+- **Passwords:** scrypt hashes. Logins are throttled after repeated failures. Sessions are HttpOnly, SameSite=Lax cookies with a 30-day sliding expiry.
+- **Admin changes:** changing your password logs out your other sessions, and resetting or disabling a user logs them out. There is always at least one active admin.
+- **Cross-site requests:** state-changing requests must come from the app's own origin. If OpenTicker is reached through a proxy that rewrites the `Host` header, add the public origin to `OPENTICKER_ALLOWED_ORIGINS` (e.g. `https://charts.example.com`).
+- **Engine API:** the engine talks to the data service through `/api/internal/*`. nginx doesn't expose those paths, and they need a token that's generated in the data volume on first start.
+
+## Backup
+
+Everything lives in the data folder: `openticker.db` (users, scripts, layouts, alerts) and `archive.db` (the intraday archive, which can't be downloaded again). `deploy/backup.sh` backs up both. By hand:
+
+```bash
+docker compose exec data python -c "import sqlite3; s=sqlite3.connect('/data/openticker.db'); d=sqlite3.connect('/data/backup.db'); s.backup(d)"
+docker compose cp data:/data/backup.db ./openticker-backup.db
+```
+
+**Upgrading from the single-user version:** the first account you create takes over the existing scripts, watchlist and layout, and the bundled examples become shared examples.
+
+## Development
+
+```bash
+cd data && pip install -r requirements.txt
+OPENTICKER_DATA_DIR=./.data OPENTICKER_SOURCE=demo uvicorn app.main:app --port 8000 --reload
+
+cd engine && npm install
+DATA_URL=http://127.0.0.1:8000 OPENTICKER_INTERNAL_TOKEN_FILE=../data/.data/internal.token npm start
+
+cd web && npm install && npm run dev      # proxies /api to :8000
+```
+
+The API is documented at `/api/docs`. In the browser console, `window.openticker` is the Vela workspace.
+
+## Licences
+
+`pinets` and `@luxalgo/vela-pinets` are **AGPL-3.0**, so the web app and the engine are AGPL-3.0 as a whole. Private self-hosting for you and people you invite carries no extra obligations beyond offering them the source, which this repository is. Vela is Apache-2.0 and requires its attribution to stay visible, which the chart watermark and the footer cover.
+
+Pine Script® is a trademark of TradingView, Inc. This project is not affiliated with TradingView, LuxAlgo or Yahoo.

@@ -1,0 +1,63 @@
+name: openticker
+
+services:
+  data:
+    build: ./data
+    image: openticker-data:latest
+    restart: unless-stopped
+    environment:
+      OPENTICKER_SOURCE: ${OPENTICKER_SOURCE:-yahoo}        # yahoo | demo
+      OPENTICKER_UNIVERSE: ${OPENTICKER_UNIVERSE:-true}      # daily US/Canada/Nordic symbol lists for search
+      OPENTICKER_ARCHIVE: ${OPENTICKER_ARCHIVE:-5m,15m,30m,1h} # intraday intervals kept beyond Yahoo's window ("" = off)
+      OPENTICKER_ADMIN_USER: ${OPENTICKER_ADMIN_USER:-}      # creates the first admin at start-up
+      OPENTICKER_ADMIN_PASSWORD: ${OPENTICKER_ADMIN_PASSWORD:-}
+      OPENTICKER_PUBLIC_URL: ${OPENTICKER_PUBLIC_URL:-}      # link in alert emails
+      OPENTICKER_COOKIE_SECURE: ${OPENTICKER_COOKIE_SECURE:-auto}
+      OPENTICKER_ALLOWED_ORIGINS: ${OPENTICKER_ALLOWED_ORIGINS:-}
+      OPENTICKER_MAX_ALERTS: ${OPENTICKER_MAX_ALERTS:-100}   # per user
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURITY: ${SMTP_SECURITY:-starttls}            # starttls | ssl | none
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_VERIFY_TLS: ${SMTP_VERIFY_TLS:-true}             # false for a self-signed mail server cert
+      WEBHOOK_ALLOW_PRIVATE: ${WEBHOOK_ALLOW_PRIVATE:-true}
+      SEC_USER_AGENT: ${SEC_USER_AGENT:-}
+      OPENTICKER_SCREENER_LISTS: ${OPENTICKER_SCREENER_LISTS:-true}
+      WEBHOOK_ALLOWED_HOSTS: ${WEBHOOK_ALLOWED_HOSTS:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      # users, scripts, layouts, alerts (SQLite) + the engine's token.
+      # OPENTICKER_DATA_PATH may be a host directory (owned by uid 10001) or a volume name.
+      - ${OPENTICKER_DATA_PATH:-openticker-data}:/data
+
+  engine:
+    build: ./engine
+    image: openticker-engine:latest
+    restart: unless-stopped
+    depends_on:
+      data:
+        condition: service_healthy
+    environment:
+      ENGINE_INTERVAL_SECONDS: ${ENGINE_INTERVAL_SECONDS:-15}
+      ENGINE_BARS: ${ENGINE_BARS:-800}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - ${OPENTICKER_DATA_PATH:-openticker-data}:/data:ro   # reads /data/internal.token
+
+  web:
+    build: ./web
+    image: openticker-web:latest
+    restart: unless-stopped
+    depends_on:
+      data:
+        condition: service_healthy
+    environment:
+      BASIC_AUTH_USER: ${BASIC_AUTH_USER:-}
+      BASIC_AUTH_PASSWORD: ${BASIC_AUTH_PASSWORD:-}
+    ports:
+      - "${OPENTICKER_BIND:-127.0.0.1}:${OPENTICKER_PORT:-8080}:80"
+
+volumes:
+  openticker-data:

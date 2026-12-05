@@ -1,0 +1,64 @@
+# Rendered by the nginx image's envsubst step: ${DATA_UPSTREAM} comes from the environment.
+# Keep the scheme a TLS-terminating proxy in front of us reports (Secure session cookies).
+map $http_x_forwarded_proto $pc_forwarded_proto {
+    default $http_x_forwarded_proto;
+    ""      $scheme;
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name _;
+
+    root /usr/share/nginx/html;
+    client_max_body_size 10m;
+
+    gzip on;
+    gzip_comp_level 5;
+    gzip_types application/javascript application/json text/css image/svg+xml;
+
+    location = /healthz {
+        auth_basic off;
+        access_log off;
+        return 200 "ok\n";
+    }
+
+    # Optional HTTP basic auth (BASIC_AUTH_USER / BASIC_AUTH_PASSWORD), written at start-up.
+    include /etc/nginx/auth.d/auth.inc;
+
+    # Only the alert engine talks to these, inside the Docker network.
+    location /api/internal/ {
+        return 404;
+    }
+
+    location /api/ {
+        proxy_pass http://${DATA_UPSTREAM};
+        proxy_http_version 1.1;
+        # Keep the host:port the browser used; the data service compares it with Origin (CSRF check).
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $pc_forwarded_proto;
+        proxy_read_timeout 90s;
+    }
+
+    location /assets/ {
+        add_header Cache-Control "public, max-age=31536000, immutable";
+        try_files $uri =404;
+    }
+
+    # Installable app: the manifest with its proper type; the service worker never cached.
+    location = /manifest.webmanifest {
+        types { }
+        default_type application/manifest+json;
+        add_header Cache-Control "no-cache";
+    }
+    location = /sw.js {
+        add_header Cache-Control "no-cache";
+        try_files $uri =404;
+    }
+
+    location / {
+        add_header Cache-Control "no-cache";
+        try_files $uri /index.html;
+    }
+}

@@ -1,0 +1,89 @@
+import './styles.css';
+// Plugins register at import time, before the workspace is built.
+import { trackPaneLayout } from './persistence';
+import { trackEvents } from './events';
+import './panels/pine-editor';
+import './panels/alerts';
+import './panels/account';
+import './panels/company';
+import './screener/panel';
+import { noteSymbols, WATCHLIST_PANEL_ID } from './panels/watchlist';
+
+import { registerWidgetAttachment } from '@luxalgo/vela/plugin';
+import { VelaWorkspace } from '@luxalgo/vela/workspace';
+import { PineWorkerEngine } from '@luxalgo/vela-pinets';
+import { api, setUnauthorizedHandler } from './api';
+import { showAuthScreen } from './login';
+import { setMe } from './session';
+import { createYahooProvider } from './provider';
+import { library, setWorkspace } from './scripts';
+import { createServerStorage } from './storage';
+
+async function boot(): Promise<void> {
+    const app = document.getElementById('app') as HTMLElement;
+    const status = await api.authStatus();
+    setMe(status.user ?? (await showAuthScreen(status.setupRequired)));
+    // A session that expires (or a user an admin disabled) lands back on the login screen.
+    setUnauthorizedHandler(() => window.location.reload());
+
+    const [{ storage, hadState }, symbols, health] = await Promise.all([
+        createServerStorage('workspace'),
+        api.symbols().catch(() => []),
+        fetch('/api/health')
+            .then((r) => r.json() as Promise<{ source: string }>)
+            .catch(() => ({ source: 'unknown' })),
+    ]);
+    noteSymbols(symbols);
+    void library.load().catch(() => undefined);
+
+    if (!hadState) {
+        // First visit: open the watchlist once. Afterwards the workspace remembers it.
+        registerWidgetAttachment({
+            id: 'openticker.first-run',
+            mount: (ctx) => {
+                setTimeout(() => ctx.togglePanel(WATCHLIST_PANEL_ID, true), 0);
+                return () => undefined;
+            },
+        });
+    }
+
+    const provider = createYahooProvider();
+    const ws = new VelaWorkspace(app, {
+        layout: '1', // one chart to start; the layout menu splits it into a grid
+        symbol: 'OSEBX.OL',
+        timeframe: 'D',
+        theme: 'dark',
+        live: true,
+        timezone: 'exchange', // each chart in its own market's time, like TradingView
+        providers: { yahoo: () => provider },
+        engines: { pine: () => new PineWorkerEngine() },
+        // Saved scripts show up in the Indicators dialog.
+        indicators: () => api.manifest().catch(() => []),
+        persist: 'workspace',
+        storage,
+        sidebar: true,
+        autofocus: true,
+    });
+    setWorkspace(ws);
+    trackPaneLayout(ws);
+    trackEvents(ws);
+    (window as unknown as { openticker: unknown }).openticker = ws; // handy in the browser console
+
+    if (health.source === 'demo') {
+        document.body.classList.add('is-demo');
+        ws.toast('Demo mode: prices are synthetic. Set OPENTICKER_SOURCE=yahoo for real data.', 'info', 8000);
+    }
+}
+
+boot().catch((e) => {
+    console.error(e);
+    document.body.textContent = `OpenTicker failed to start: ${(e as Error).message}`;
+});
+
+// Installable app: the service worker shows an offline page and lets phones add OpenTicker
+// to the home screen. Only in production builds and on https (or localhost).
+if (import.meta.env.PROD && 'serviceWorker' in navigator && window.isSecureContext) {
+    window.addEventListener('load', () => {
+        navigator.serviceWorker.register('/sw.js').catch((e) => console.warn('[openticker] service worker:', e));
+    });
+}

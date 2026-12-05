@@ -1,0 +1,186 @@
+// Account settings (email, password), user administration for admins, and log out.
+
+import { registerIcon, registerWidgetAction } from '@luxalgo/vela/plugin';
+import { api, errorText } from '../api';
+import { getMe, setMe, type Me } from '../session';
+import { AskBar, field, h, ICON_SVG, Modal } from '../ui';
+
+registerIcon('pc-user', ICON_SVG.user);
+
+export function openAccount(): void {
+    const me = getMe();
+    const m = new Modal(`Account — ${me.username}`, { width: 620 });
+    const ask = new AskBar();
+    m.body.append(ask.el);
+
+    // ---- profile
+    const email = h('input', { class: 'pc-input', type: 'email', value: me.email, placeholder: 'you@example.com' });
+    const saveEmail = h('button', { class: 'pc-btn' }, 'Save');
+    const testEmail = h('button', { class: 'pc-btn' }, 'Send test email');
+    const profileMsg = h('span', { class: 'pc-field-hint' });
+    saveEmail.addEventListener('click', async () => {
+        try {
+            setMe(await api.updateMe({ email: email.value }));
+            profileMsg.textContent = 'Saved.';
+            m.showError(null);
+        } catch (e) {
+            m.showError(errorText(e));
+        }
+    });
+    testEmail.addEventListener('click', async () => {
+        profileMsg.textContent = 'Sending…';
+        try {
+            await api.testNotification('email');
+            profileMsg.textContent = `Sent to ${getMe().email}.`;
+        } catch (e) {
+            profileMsg.textContent = '';
+            m.showError(errorText(e));
+        }
+    });
+    m.body.append(
+        h('h3', { class: 'pc-section' }, 'Notifications'),
+        field('Email for alerts', h('div', { class: 'pc-row' }, email, saveEmail, testEmail)),
+        profileMsg,
+    );
+
+    // ---- password
+    const cur = h('input', { class: 'pc-input', type: 'password', autocomplete: 'current-password' });
+    const n1 = h('input', { class: 'pc-input', type: 'password', autocomplete: 'new-password' });
+    const n2 = h('input', { class: 'pc-input', type: 'password', autocomplete: 'new-password' });
+    const pwMsg = h('span', { class: 'pc-field-hint' });
+    const pwBtn = h('button', { class: 'pc-btn' }, 'Change password');
+    pwBtn.addEventListener('click', async () => {
+        if (n1.value !== n2.value) return m.showError('The new passwords don’t match');
+        try {
+            await api.updateMe({ currentPassword: cur.value, newPassword: n1.value });
+            cur.value = n1.value = n2.value = '';
+            pwMsg.textContent = 'Password changed. Other sessions were logged out.';
+            m.showError(null);
+        } catch (e) {
+            m.showError(errorText(e));
+        }
+    });
+    m.body.append(
+        h('h3', { class: 'pc-section' }, 'Password'),
+        h('div', { class: 'pc-grid3' }, field('Current', cur), field('New', n1), field('Repeat new', n2)),
+        h('div', { class: 'pc-row' }, pwBtn, pwMsg),
+    );
+
+    // ---- users (admins)
+    if (me.isAdmin) {
+        const table = h('div', { class: 'pc-users' });
+        const render = async () => {
+            let users: Me[] = [];
+            try {
+                users = await api.users();
+            } catch (e) {
+                m.showError(errorText(e));
+                return;
+            }
+            table.replaceChildren(
+                h('div', { class: 'pc-users-row pc-users-head' }, h('span', {}, 'User'), h('span', {}, 'Admin'), h('span', {}, 'Disabled'), h('span', {})),
+                ...users.map((u) => {
+                    const admin = h('input', { type: 'checkbox', checked: u.isAdmin, disabled: u.id === me.id });
+                    const disabled = h('input', { type: 'checkbox', checked: u.disabled, disabled: u.id === me.id });
+                    const patch = async (p: Parameters<typeof api.updateUser>[1]) => {
+                        try {
+                            await api.updateUser(u.id, p);
+                            m.showError(null);
+                        } catch (e) {
+                            m.showError(errorText(e));
+                        }
+                        void render();
+                    };
+                    admin.addEventListener('change', () => void patch({ isAdmin: admin.checked }));
+                    disabled.addEventListener('change', () => void patch({ disabled: disabled.checked }));
+                    return h(
+                        'div',
+                        { class: 'pc-users-row' },
+                        h('span', {}, h('b', {}, u.username), u.email ? h('span', { class: 'pc-field-hint' }, ` ${u.email}`) : null),
+                        admin,
+                        disabled,
+                        h(
+                            'span',
+                            { class: 'pc-row' },
+                            h(
+                                'button',
+                                {
+                                    class: 'pc-btn',
+                                    onclick: async () => {
+                                        const pw = await ask.prompt(`New password for ${u.username}`, '', 'Set password');
+                                        if (pw) await patch({ password: pw });
+                                    },
+                                },
+                                'Reset password',
+                            ),
+                            u.id === me.id
+                                ? null
+                                : h(
+                                      'button',
+                                      {
+                                          class: 'pc-btn',
+                                          onclick: async () => {
+                                              if (!(await ask.confirm(`Delete ${u.username} and all their scripts, layouts and alerts?`, 'Delete'))) return;
+                                              try {
+                                                  await api.deleteUser(u.id);
+                                              } catch (e) {
+                                                  m.showError(errorText(e));
+                                              }
+                                              void render();
+                                          },
+                                      },
+                                      'Delete',
+                                  ),
+                        ),
+                    );
+                }),
+            );
+        };
+        const nu = h('input', { class: 'pc-input', placeholder: 'username', spellcheck: 'false' });
+        const np = h('input', { class: 'pc-input', type: 'password', placeholder: 'password (8+ characters)', autocomplete: 'new-password' });
+        const na = h('input', { type: 'checkbox' });
+        const add = h('button', { class: 'pc-btn pc-btn-primary' }, 'Add user');
+        add.addEventListener('click', async () => {
+            try {
+                await api.createUser({ username: nu.value.trim(), password: np.value, isAdmin: na.checked });
+                nu.value = np.value = '';
+                na.checked = false;
+                m.showError(null);
+                void render();
+            } catch (e) {
+                m.showError(errorText(e));
+            }
+        });
+        m.body.append(
+            h('h3', { class: 'pc-section' }, 'Users'),
+            table,
+            h('div', { class: 'pc-row pc-adduser' }, nu, np, h('label', { class: 'pc-check' }, na, ' Admin'), add),
+        );
+        void render();
+    }
+
+    m.footer.append(
+        h(
+            'button',
+            {
+                class: 'pc-btn',
+                onclick: async () => {
+                    await api.logout().catch(() => undefined);
+                    window.location.reload();
+                },
+            },
+            'Log out',
+        ),
+        h('span', { class: 'pc-spacer' }),
+        h('button', { class: 'pc-btn pc-btn-primary', onclick: () => m.close() }, 'Done'),
+    );
+}
+
+registerWidgetAction({
+    id: 'openticker.account',
+    target: 'sidebar',
+    label: 'Account',
+    icon: 'pc-user',
+    order: 100,
+    run: () => openAccount(),
+});

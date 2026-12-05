@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        <meta name="theme-color" content="#131722" />
+        <title>OpenTicker — offline</title>
+        <style>
+            html, body { height: 100%; margin: 0; background: #131722; color: #d1d4dc;
+                font: 15px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+            body { display: flex; align-items: center; justify-content: center; text-align: center; padding: 24px; box-sizing: border-box; }
+            img { width: 64px; height: 64px; border-radius: 14px; }
+            h1 { font-size: 20px; margin: 16px 0 6px; }
+            p { color: #787b86; margin: 0 0 20px; }
+            button { font: inherit; color: #fff; background: #2962ff; border: 0; border-radius: 6px; padding: 10px 22px; }
+        </style>
+    </head>
+    <body>
+        <div>
+            <img src="/icons/icon-192.png" alt="" />
+            <h1>You're offline</h1>
+            <p>OpenTicker needs a connection to load prices.</p>
+            <button onclick="location.reload()">Try again</button>
+        </div>
+    </body>
+</html>
