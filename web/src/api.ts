@@ -197,6 +197,7 @@ export const api = {
     },
     putState: (key: string, value: string) =>
         fetch(`/api/state/${q(key)}`, { method: 'PUT', body: value, headers: { 'Content-Type': 'application/json' } }),
+    deleteState: (key: string) => fetch(`/api/state/${q(key)}`, { method: 'DELETE' }),
     beaconState: (key: string, value: string) =>
         navigator.sendBeacon(`/api/state/${q(key)}`, new Blob([value], { type: 'application/json' })),
 };

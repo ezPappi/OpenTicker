@@ -2,6 +2,7 @@
 
 import { DataUnavailableError, type DataProvider, type OHLCV, type SymbolDescriptor, type SymbolInfo } from '@luxalgo/vela';
 import { api, HttpError, type RawBar } from './api';
+import { live, type Tick } from './live';
 
 /** Tickers in the chart's symbol index (from /api/symbols at boot). */
 export const indexedTickers = new Set<string>();
@@ -10,6 +11,29 @@ const toBars = (rows: RawBar[]): OHLCV[] =>
     rows.map(([time, open, high, low, close, volume]) => ({ time, open, high, low, close, volume }));
 
 const isIntraday = (tf: string): boolean => /^\d+$/.test(tf) || /^\d*[mhH]$/.test(tf);
+
+/** Candle length in ms for intraday timeframes ('5', '60', '4h'…); 0 for D/W/M. */
+function spanMs(tf: string): number {
+    const m = /^(\d*)([mhH]?)$/.exec(tf);
+    if (!m || (!m[1] && !m[2])) return 0;
+    const n = m[1] ? Number(m[1]) : 1;
+    return m[2] === 'h' || m[2] === 'H' ? n * 3_600_000 : n * 60_000;
+}
+
+const sameUtcDay = (a: number, b: number): boolean => Math.floor(a / 86_400_000) === Math.floor(b / 86_400_000);
+
+/** Does a tick at `t` belong to a later candle than the one opening at `open`? */
+function rolledOver(open: number, t: number, tf: string, span: number): boolean {
+    if (span) return t >= open + span;
+    const a = new Date(open);
+    const b = new Date(t);
+    const m = /^(\d*)([DWM])$/.exec(tf);
+    const n = m?.[1] ? Number(m[1]) : 1;
+    const unit = m?.[2] ?? 'D';
+    if (unit === 'D') return Math.floor(t / 86_400_000) - Math.floor(open / 86_400_000) >= n;
+    if (unit === 'W') return t - open >= n * 7 * 86_400_000;
+    return (b.getUTCFullYear() - a.getUTCFullYear()) * 12 + b.getUTCMonth() - a.getUTCMonth() >= n;
+}
 
 async function withRetry<T>(fn: () => Promise<T>, tries = 3): Promise<T> {
     let last: unknown;
@@ -81,28 +105,90 @@ export function createYahooProvider(): DataProvider {
             return p;
         },
 
-        // Yahoo has no public stream: poll the newest two bars. The data service caches
-        // the tail per symbol, so several charts on one symbol cost one upstream request.
+        // Live: price updates from the stream move the forming candle tick by tick. The
+        // newest two bars are still fetched from the data service — at the start, whenever a
+        // tick belongs to a candle we don't have yet, and every minute to settle volume and
+        // anything missed — and that polling takes over completely if the stream is down.
         subscribe(ticker, timeframe, onBar) {
             let stopped = false;
             let timer: ReturnType<typeof setTimeout> | undefined;
-            const every = isIntraday(timeframe) ? 5_000 : 20_000;
-            const tick = async () => {
-                if (stopped) return;
-                try {
-                    if (document.visibilityState !== 'hidden') {
-                        const bars = await getBars(ticker, timeframe, { limit: 2 });
-                        if (!stopped) for (const b of bars) onBar(b);
-                    }
-                } catch {
-                    /* transient; try again next tick */
-                }
-                if (!stopped) timer = setTimeout(tick, every);
+            let bar: OHLCV | null = null;
+            let dayVol: number | null = null;
+            let refreshing: Promise<void> | null = null;
+            let lastRefresh = 0;
+            let pushTimer: ReturnType<typeof setTimeout> | null = null;
+            const intraday = isIntraday(timeframe);
+            const span = spanMs(timeframe);
+
+            const push = () => {
+                if (pushTimer || !bar) return;
+                pushTimer = setTimeout(() => {
+                    pushTimer = null;
+                    if (!stopped && bar) onBar({ ...bar });
+                }, 120);
             };
-            timer = setTimeout(tick, every);
+            const refresh = (): Promise<void> => {
+                if (refreshing) return refreshing;
+                lastRefresh = Date.now();
+                refreshing = getBars(ticker, timeframe, { limit: 2 })
+                    .then((bars) => {
+                        if (stopped || !bars.length) return;
+                        for (const b of bars) onBar(b);
+                        const newest = bars[bars.length - 1];
+                        if (!bar || newest.time >= bar.time) bar = { ...newest };
+                    })
+                    .catch(() => undefined)
+                    .finally(() => {
+                        refreshing = null;
+                    });
+                return refreshing;
+            };
+
+            const onTick = (t: Tick) => {
+                if ((window as unknown as { pcDebugLive?: boolean }).pcDebugLive) console.log('[live]', ticker, timeframe, t, bar);
+                if (stopped || !t.r || !bar) return; // the chart shows the regular session only
+                const vol = t.v ?? null;
+                if (t.t < bar.time) return; // older than the candle we have
+                if (rolledOver(bar.time, t.t, timeframe, span)) {
+                    // A new candle. Within the trading day, intraday candles follow on from the
+                    // last one; otherwise (new day, week, month) ask the server where it starts.
+                    const steps = intraday && span ? Math.floor((t.t - bar.time) / span) : 0;
+                    if (intraday && span && steps > 0 && sameUtcDay(bar.time, t.t)) {
+                        bar = { time: bar.time + steps * span, open: t.p, high: t.p, low: t.p, close: t.p, volume: 0 };
+                        if (vol != null && dayVol != null && vol >= dayVol) bar.volume = vol - dayVol;
+                        dayVol = vol;
+                        push();
+                        if (Date.now() - lastRefresh > 5_000) setTimeout(() => void refresh(), 3_000);
+                    } else if (Date.now() - lastRefresh > 5_000) {
+                        dayVol = vol;
+                        void refresh();
+                    }
+                    return;
+                }
+                bar.close = t.p;
+                if (t.p > bar.high) bar.high = t.p;
+                if (t.p < bar.low) bar.low = t.p;
+                if (vol != null) {
+                    if (timeframe === 'D' || timeframe === '1D') bar.volume = Math.max(bar.volume ?? 0, vol);
+                    else if (dayVol != null && vol >= dayVol) bar.volume = (bar.volume ?? 0) + (vol - dayVol);
+                    dayVol = vol;
+                }
+                push();
+            };
+
+            const off = live.on(ticker, onTick);
+            void refresh();
+            const poll = async () => {
+                if (stopped) return;
+                if (document.visibilityState !== 'hidden') await refresh();
+                if (!stopped) timer = setTimeout(poll, live.live ? 60_000 : intraday ? 5_000 : 20_000);
+            };
+            timer = setTimeout(poll, live.live ? 60_000 : intraday ? 5_000 : 20_000);
             return () => {
                 stopped = true;
+                off();
                 if (timer) clearTimeout(timer);
+                if (pushTimer) clearTimeout(pushTimer);
             };
         },
     };

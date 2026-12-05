@@ -14,7 +14,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from . import markets, notify
+from . import live, markets, notify
 from .auth import User, internal_only
 from .state import store
 
@@ -130,19 +130,24 @@ def alerts_list(user: User) -> list[dict]:
 def alerts_create(body: AlertIn, user: User) -> dict:
     if len(store.alerts_for(user["id"])) >= MAX_ALERTS:
         raise HTTPException(400, f"You can have at most {MAX_ALERTS} alerts")
-    return store.alert_save(user["id"], None, _validate(body, user))
+    saved = store.alert_save(user["id"], None, _validate(body, user))
+    live.hub.alerts_changed()
+    return saved
 
 
 @router.put("/alerts/{aid}")
 def alerts_update(aid: str, body: AlertIn, user: User) -> dict:
     _owned(aid, user)
-    return store.alert_save(user["id"], aid, _validate(body, user))
+    saved = store.alert_save(user["id"], aid, _validate(body, user))
+    live.hub.alerts_changed()
+    return saved
 
 
 @router.post("/alerts/{aid}/pause")
 def alerts_pause(aid: str, user: User) -> dict:
     _owned(aid, user)
     store.alert_set_status(aid, "paused")
+    live.hub.alerts_changed()
     return store.alert_get(aid)  # type: ignore[return-value]
 
 
@@ -152,13 +157,16 @@ def alerts_resume(aid: str, user: User) -> dict:
     data = {k: a[k] for k in AlertIn.model_fields if k in a}
     if data.get("expires") and data["expires"] < time.time():
         data["expires"] = None
-    return store.alert_save(user["id"], aid, data)  # fresh state: no replay of old crossings
+    saved = store.alert_save(user["id"], aid, data)  # fresh state: no replay of old crossings
+    live.hub.alerts_changed()
+    return saved
 
 
 @router.delete("/alerts/{aid}")
 def alerts_delete(aid: str, user: User) -> dict:
     _owned(aid, user)
     store.alert_delete(aid)
+    live.hub.alerts_changed()
     return {"ok": True}
 
 

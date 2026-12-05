@@ -20,7 +20,7 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
-from . import alerts, auth, fundamentals, lists, markets, seed
+from . import alerts, auth, fundamentals, lists, live, markets, seed
 from .auth import User, user_or_internal
 from .sources import DemoSource, YahooSource
 from .archive import Archive, Collector, archived_bases, watched_symbols
@@ -58,6 +58,7 @@ app.include_router(alerts.router)
 app.include_router(alerts.internal)
 app.include_router(fundamentals.router)
 app.include_router(lists.router)
+app.include_router(live.router)
 lists.init(DATA_DIR / "screener_lists.json", universe.symbols, SOURCE_NAME == "demo")
 
 Reader = Annotated[dict | None, Depends(user_or_internal)]

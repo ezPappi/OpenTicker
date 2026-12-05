@@ -128,12 +128,12 @@ function stateFor(a) {
 async function saveState(a, st, force = false) {
     if (!force && Date.now() - (st.savedAt ?? 0) < 5 * 60_000) return;
     st.savedAt = Date.now();
-    const { savedAt, fp, ...persist } = st;
+    const { savedAt, fp, busy, done, ...persist } = st;
     await post(`/api/internal/alerts/${a.id}/state`, { state: persist }).catch((e) => log('state save failed', a.id, e.message));
 }
 
 async function fire(a, st, { message, price, bar }) {
-    const { savedAt, fp, ...persist } = st;
+    const { savedAt, fp, busy, done, ...persist } = st;
     st.savedAt = Date.now();
     const res = await post(`/api/internal/alerts/${a.id}/fire`, { message, price, bar, state: persist });
     log(`fired ${a.id} "${a.name}" ${a.symbol}${message ? `: ${message}` : ''}`);
@@ -186,6 +186,136 @@ async function evalPrice(a, bars) {
     const hit = a.condition === 'crossing_up' ? up : a.condition === 'crossing_down' ? down : up || down;
     if (hit) return fire(a, st, { price, bar: last });
     return saveState(a, st);
+}
+
+// ---------------------------------------------------------------- live prices
+
+// Price alerts also listen to the data service's live price stream, so they fire within a
+// second of the price getting there. The 15-second cycle keeps checking minute bars as a
+// backup, but only for symbols without recent ticks (bar prices lag the stream, and mixing
+// the two could look like a cross that never happened).
+const STREAM_URL = `${DATA_URL.replace(/^http/, 'ws')}/api/internal/stream`;
+const TICK_FRESH_MS = 90_000;
+const TICK_COOLDOWN_MS = 60_000; // "every time" alerts: at most one fire a minute from ticks
+let priceAlerts = [];
+const tickAt = new Map(); // symbol -> when its last tick arrived
+let stream = null;
+let streamSubs = new Set();
+let streamRetry = 2000;
+let streamOff = false;
+let wakeCycle = null; // resolves the main loop's wait early
+
+function streamSync() {
+    if (!stream || stream.readyState !== 1) return;
+    const want = new Set(priceAlerts.map((a) => a.symbol));
+    const add = [...want].filter((s) => !streamSubs.has(s));
+    const drop = [...streamSubs].filter((s) => !want.has(s));
+    if (add.length) stream.send(JSON.stringify({ op: 'sub', symbols: add }));
+    if (drop.length) stream.send(JSON.stringify({ op: 'unsub', symbols: drop }));
+    streamSubs = want;
+}
+
+function connectStream() {
+    if (streamOff || typeof WebSocket !== 'function') return;
+    let ws;
+    let settled = false;
+    // Node's WebSocket reports a refused connection with 'error' only (no 'close'), and can
+    // sit in CONNECTING; so error, close and a connect timeout all lead here, once.
+    const retry = (why) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(watchdog);
+        if (stream === ws) stream = null;
+        try {
+            ws?.close();
+        } catch {
+            /* already gone */
+        }
+        if (streamOff) return;
+        debug(`price stream ${why}; retry in ${streamRetry / 1000}s`);
+        setTimeout(connectStream, streamRetry);
+        streamRetry = Math.min(streamRetry * 2, 60_000);
+    };
+    const watchdog = setTimeout(() => ws?.readyState !== 1 && retry('connect timeout'), 15_000);
+    try {
+        ws = new WebSocket(`${STREAM_URL}?token=${encodeURIComponent(token)}`);
+    } catch (e) {
+        retry(e.message);
+        return;
+    }
+    stream = ws;
+    ws.onopen = () => {
+        clearTimeout(watchdog);
+        streamRetry = 2000;
+        streamSubs = new Set();
+        streamSync();
+        log('price stream connected');
+    };
+    ws.onmessage = (e) => {
+        let m;
+        try {
+            m = JSON.parse(String(e.data));
+        } catch {
+            return;
+        }
+        if (m.type === 'ticks') for (const t of m.d ?? []) void onTick(t);
+        else if (m.type === 'alerts') wakeCycle?.(); // an alert was added, changed or removed
+        else if (m.type === 'status' && m.enabled === false) streamOff = true;
+    };
+    ws.onclose = (e) => {
+        if (e.code === 4403 || streamOff) {
+            streamOff = true;
+            settled = true;
+            stream = null;
+            log('price stream is switched off; price alerts use the 15-second checks');
+            return;
+        }
+        retry(`closed (${e.code})`);
+    };
+    ws.onerror = () => retry('error');
+}
+
+async function onTick(t) {
+    if (!t || !t.r) return; // regular session only, like the charts
+    tickAt.set(t.s, Date.now());
+    for (const a of priceAlerts) {
+        if (a.symbol === t.s) await evalTick(a, t).catch((e) => log('price alert failed', a.id, e.message));
+    }
+}
+
+async function evalTick(a, t) {
+    const st = stateFor(a);
+    if (st.busy || st.done) return;
+    const price = t.p;
+    const L = Number(a.value);
+    const bar = { time: t.t, open: price, high: price, low: price, close: price, volume: 0 };
+    let hit = false;
+    if (a.condition === 'greater_than' || a.condition === 'less_than') {
+        const now = a.condition === 'greater_than' ? price > L : price < L;
+        const was = st.wasTrue ?? false;
+        st.wasTrue = now;
+        hit = now && (!was || a.frequency === 'once');
+    } else if (st.lastPrice == null) {
+        st.lastPrice = price;
+        st.lastTime = t.t;
+        return saveState(a, st, true);
+    } else {
+        const up = st.lastPrice < L && price >= L;
+        const down = st.lastPrice > L && price <= L;
+        hit = a.condition === 'crossing_up' ? up : a.condition === 'crossing_down' ? down : up || down;
+    }
+    st.lastPrice = price;
+    st.lastTime = t.t;
+    if (hit && a.frequency !== 'once' && Date.now() - (st.firedAt ?? 0) < TICK_COOLDOWN_MS) hit = false;
+    if (!hit) return saveState(a, st);
+    st.busy = true;
+    try {
+        await fire(a, st, { price, bar });
+        st.firedAt = Date.now();
+        if (a.frequency === 'once') st.done = true;
+    } finally {
+        st.busy = false;
+    }
 }
 
 // ---------------------------------------------------------------- Pine alerts
@@ -275,10 +405,15 @@ async function cycle() {
     for (const k of indicators.keys()) if (!live.has(k)) indicators.delete(k);
 
     const price = alerts.filter((a) => a.kind === 'price');
+    priceAlerts = price;
+    streamSync();
     for (const [symbol, group] of groupBy(price, (a) => a.symbol)) {
+        if (Date.now() - (tickAt.get(symbol) ?? 0) < TICK_FRESH_MS) continue; // the stream has it
         try {
             const bars = await priceBars(symbol);
             if (!bars.length) continue;
+            // Ticks may have started while the bars were loading: then they own this symbol.
+            if (Date.now() - (tickAt.get(symbol) ?? 0) < TICK_FRESH_MS) continue;
             for (const a of group) await evalPrice(a, bars).catch((e) => log('price alert failed', a.id, e.message));
         } catch (e) {
             log(`price data for ${symbol} failed: ${e.message}`);
@@ -305,6 +440,7 @@ async function cycle() {
 async function main() {
     await waitForToken();
     log(`alert engine: ${DATA_URL}, every ${INTERVAL_MS / 1000}s, ${BARS} bars per Pine run`);
+    connectStream();
     for (;;) {
         const t0 = Date.now();
         try {
@@ -313,7 +449,15 @@ async function main() {
         } catch (e) {
             log(`cycle failed: ${e.message}`);
         }
-        await sleep(Math.max(1000, INTERVAL_MS - (Date.now() - t0)));
+        // Wait for the next cycle, or less when the data service says alerts changed.
+        await new Promise((resolve) => {
+            const t = setTimeout(resolve, Math.max(1000, INTERVAL_MS - (Date.now() - t0)));
+            wakeCycle = () => {
+                clearTimeout(t);
+                setTimeout(resolve, 300); // let a burst of edits settle
+            };
+        });
+        wakeCycle = null;
     }
 }
 

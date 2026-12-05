@@ -258,6 +258,7 @@ Resource use is roughly 150 MB for `data`, 100–300 MB for `engine` (depending 
 | **Charts are empty, or `data` logs show 401/429 "Too Many Requests" from Yahoo** | Yahoo is throttling the server's IP. Wait a while, then `docker compose restart data`. If it keeps happening, update `yfinance` in `data/requirements.txt` to the newest version and rebuild with `docker compose up -d --build data`. `OPENTICKER_SOURCE=demo` keeps the app usable meanwhile. |
 | **"Send test email" fails** | The error text says why: authentication, TLS mode, or the server refusing the sender. Check `SMTP_*`. If the mail server uses a self-signed certificate, set `SMTP_VERIFY_TLS=false` in `.env` and run `docker compose up -d`. |
 | **Emails arrive in spam** | Fix SPF/DKIM for the `SMTP_FROM` domain. |
+| **No LIVE badge in the watchlist** | The host nginx must pass the WebSocket upgrade for `/api/stream` (see *Updating to live prices*). `docker compose logs data \| grep -i stream` shows whether the data container reaches Yahoo's stream (`connected to the Yahoo price stream`). In the browser console, `opentickerLive.live` is `true` while prices stream. |
 | **Company panel → Filings says the data source did not answer** | The SEC refuses requests without a contact address. OpenTicker uses the address in `SMTP_FROM`. Without email set up, add `SEC_USER_AGENT=OpenTicker you@example.com` to `.env` and run `docker compose up -d data`. `docker compose logs data | grep fundamentals` shows the error. |
 | **Alerts never fire, and the engine log says "waiting for /data/internal.token"** | The `var/` folder must belong to uid 10001: `sudo chown -R 10001:10001 /docker/openticker/var && docker compose restart`. |
 | **An alert shows "Stopped"** | Its Pine script failed on the server. Hover the alert to see the error, fix the script, then edit and save the alert (or press ▶). |
@@ -282,3 +283,31 @@ If the reverse proxy is itself a Docker container, it can't reach `127.0.0.1:300
 
 2. In the proxy config, use `proxy_pass http://openticker-web-1:80;` instead of `http://127.0.0.1:3002`. Keep the `proxy_set_header` lines.
 3. Remove the `ports:` section from `web`, since it no longer needs a host port.
+
+## Updating to live prices (December 2026)
+
+Live prices use a WebSocket at `/api/stream`. The nginx inside the web container is already
+set up for it, but **the host nginx in front of charts.example.com must pass the WebSocket
+upgrade through**. Add this block to `/etc/nginx/sites-available/charts.example.com`, inside the
+`server { … }` block that has `listen 443 ssl` (the one certbot created), *above* the existing
+`location / { … }`, using the same port as that `location /`:
+
+```nginx
+    location = /api/stream {
+        proxy_pass http://127.0.0.1:3003;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+        proxy_buffering off;
+    }
+```
+
+Then `sudo nginx -t && sudo systemctl reload nginx`. Without it everything still works,
+just without live prices (the browser falls back to polling). Check: open the Watchlist —
+a green **LIVE** badge appears next to "Symbol" while prices stream.

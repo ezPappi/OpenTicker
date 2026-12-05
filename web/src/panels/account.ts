@@ -159,6 +159,14 @@ export function openAccount(): void {
         void render();
     }
 
+    // The credits line under the app is hidden on phones; show it here instead.
+    const credits = document.querySelector('.pc-attribution');
+    if (credits) {
+        const about = h('div', { class: 'pc-about' });
+        about.innerHTML = credits.innerHTML;
+        m.body.append(h('h3', { class: 'pc-section' }, 'About'), about);
+    }
+
     m.footer.append(
         h(
             'button',

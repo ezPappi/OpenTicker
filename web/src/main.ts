@@ -2,6 +2,7 @@ import './styles.css';
 // Plugins register at import time, before the workspace is built.
 import { trackPaneLayout } from './persistence';
 import { trackEvents } from './events';
+import { trackLayouts } from './layouts';
 import './panels/pine-editor';
 import './panels/alerts';
 import './panels/account';
@@ -67,6 +68,7 @@ async function boot(): Promise<void> {
     setWorkspace(ws);
     trackPaneLayout(ws);
     trackEvents(ws);
+    trackLayouts(ws);
     (window as unknown as { openticker: unknown }).openticker = ws; // handy in the browser console
 
     if (health.source === 'demo') {

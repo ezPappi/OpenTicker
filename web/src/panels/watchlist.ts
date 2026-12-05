@@ -5,6 +5,7 @@ import { api, type Quote, type SymbolRow, type WatchItem } from '../api';
 import { indexedTickers } from '../provider';
 import { lsKey } from '../session';
 import { h, ICONS, isTouch } from '../ui';
+import { live, type Tick } from '../live';
 
 export const WATCHLIST_PANEL_ID = 'openticker.watchlist';
 
@@ -50,6 +51,9 @@ class Watchlist {
     private dragIndex: number | null = null;
     private visible = false;
     private activeTicker = '';
+    private liveOff = new Map<string, () => void>();
+    private liveDot = h('span', { class: 'pc-wl-live', title: '' });
+    private offStatus: (() => void) | null = null;
 
     constructor(private ctx: WidgetContext) {
         this.root = h(
@@ -59,7 +63,7 @@ class Watchlist {
             h(
                 'div',
                 { class: 'pc-wl-head' },
-                h('span', { class: 'pc-wl-col-sym' }, 'Symbol'),
+                h('span', { class: 'pc-wl-col-sym' }, 'Symbol', this.liveDot),
                 h('span', { class: 'pc-wl-col-num' }, 'Last'),
                 h('span', { class: 'pc-wl-col-num' }, 'Chg%'),
             ),
@@ -76,6 +80,7 @@ class Watchlist {
             this.items = items;
             this.render();
             void this.refreshQuotes();
+            this.syncLive(this.visible);
         });
         this.timer = setInterval(() => {
             if (this.visible && document.visibilityState === 'visible') void this.refreshQuotes();
@@ -84,11 +89,64 @@ class Watchlist {
 
     destroy(): void {
         if (this.timer) clearInterval(this.timer);
+        this.syncLive(false);
+        this.offStatus?.();
     }
 
     setVisible(v: boolean): void {
         this.visible = v;
         if (v) void this.refreshQuotes();
+        this.syncLive(v);
+    }
+
+    // ------------------------------------------------------------ live prices
+
+    /** Stream prices for every symbol in the list while the panel is open. */
+    private syncLive(on: boolean): void {
+        if (!this.offStatus) {
+            this.offStatus = live.onStatus((isLive) => {
+                this.liveDot.classList.toggle('is-live', isLive);
+                this.liveDot.textContent = isLive ? 'LIVE' : '';
+                this.liveDot.title = isLive
+                    ? 'Prices stream in real time (Oslo Børs: 15 minutes delayed)'
+                    : '';
+            });
+        }
+        const want = new Set(on ? this.tickers().slice(0, 400) : []);
+        for (const [t, off] of this.liveOff) {
+            if (!want.has(t)) {
+                off();
+                this.liveOff.delete(t);
+            }
+        }
+        for (const t of want) {
+            if (!this.liveOff.has(t)) this.liveOff.set(t, live.on(t, (tick) => this.onTick(tick)));
+        }
+    }
+
+    private onTick(t: Tick): void {
+        if (!t.r) return; // regular session only, like the chart
+        const q = this.quotes.get(t.s) ?? { ticker: t.s };
+        const prev = q.last;
+        q.last = t.p;
+        if (t.c != null) q.change = t.c;
+        if (t.cp != null) q.changePct = t.cp;
+        q.time = t.t;
+        this.quotes.set(t.s, q);
+        const row = this.listEl.querySelector<HTMLElement>(`.pc-wl-row[data-ticker="${CSS.escape(t.s)}"]`);
+        if (!row) return;
+        const [, lastEl, pctEl] = row.children as unknown as HTMLElement[];
+        lastEl.textContent = fmtPrice(t.p);
+        if (q.changePct != null) {
+            const pct = q.changePct;
+            pctEl.textContent = `${pct > 0 ? '+' : ''}${pct.toFixed(2)}%`;
+            pctEl.className = `pc-wl-col-num ${pct > 0 ? 'is-up' : pct < 0 ? 'is-down' : ''}`;
+        }
+        if (prev != null && prev !== t.p) {
+            lastEl.classList.remove('pc-flash-up', 'pc-flash-down');
+            void lastEl.offsetWidth; // restart the animation
+            lastEl.classList.add(t.p > prev ? 'pc-flash-up' : 'pc-flash-down');
+        }
     }
 
     onMarket(): void {
@@ -101,6 +159,7 @@ class Watchlist {
     // ------------------------------------------------------------ data
 
     private save(): void {
+        this.syncLive(this.visible);
         void api.saveWatchlist(this.items).catch(() => this.ctx.toast('Could not save the watchlist', 'error'));
     }
 
