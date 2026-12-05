@@ -277,11 +277,331 @@ body.is-demo .pc-attribution::after {
 }
 .pc-wl-head,
 .pc-wl-row {
-    display: grid;
-    grid-template-columns: 1fr 84px 66px 18px;
+    display: flex;
     align-items: center;
-    column-gap: 6px;
+    gap: 6px;
     padding: 0 8px 0 12px;
+    border-left: 2px solid transparent;
+}
+.pc-wl.is-editing .pc-wl-head {
+    padding-left: 28px; /* the ≡ handle */
+}
+.pc-wl.is-editing .pc-wl-cfg {
+    margin-left: 28px; /* the rows' → */
+}
+.pc-wl-col-sym {
+    flex: 1 1 auto;
+}
+.pc-wl-x {
+    flex: 0 0 18px;
+}
+/* the numbers: one grid, the same in the header and every row, so the columns line up */
+.pc-wl-nums {
+    display: grid;
+    grid-template-columns: var(--pc-wl-cols);
+    column-gap: 6px;
+    align-items: center;
+    flex: 0 0 auto;
+    min-width: 0;
+}
+.pc-wl:not(.is-two) .pc-wl-nums {
+    flex: 0 1 auto;
+}
+.pc-wl:not(.is-two) .pc-wl-col-sym {
+    min-width: 64px;
+}
+.pc-wl.is-two .pc-wl-head .pc-wl-nums,
+.pc-wl-body .pc-wl-nums {
+    flex: 1 1 auto;
+}
+.pc-wl-num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+}
+.pc-wl-num.is-none {
+    color: var(--pc-muted);
+}
+.pc-wl-num.is-ext {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    line-height: 1.2;
+}
+.pc-wl-ext-sub {
+    font-size: 10.5px;
+    white-space: nowrap;
+}
+.pc-wl-num.is-ext > * {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.pc-wl-ext-sub b {
+    font-size: 9.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    color: var(--pc-muted);
+}
+.pc-wl-cfg {
+    flex: 0 0 18px;
+    padding: 0;
+    font: inherit;
+    font-size: 13px;
+    color: var(--pc-muted);
+    background: none;
+    border: 0;
+    cursor: pointer;
+}
+.pc-wl-cfg:hover {
+    color: var(--pc-text);
+}
+/* two-line rows, like a broker app: the name, and the numbers under it */
+.pc-wl-row.is-two {
+    height: auto;
+    min-height: 50px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid color-mix(in srgb, var(--pc-border) 55%, transparent);
+}
+.pc-wl-body {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+.pc-wl-name {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+}
+.pc-wl-title {
+    min-width: 0;
+    font-size: 13.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.pc-wl-ticker-sub {
+    flex: 0 0 auto;
+    font-size: 11px;
+    color: var(--pc-muted);
+}
+.pc-wl-delay {
+    flex: 0 0 auto;
+    margin-left: 4px;
+    padding: 0 3px;
+    font-size: 9px;
+    font-weight: 600;
+    color: var(--pc-muted);
+    border: 1px solid var(--pc-border);
+    border-radius: 3px;
+}
+.pc-wl-menu-check {
+    display: flex !important;
+    align-items: center;
+    gap: 8px;
+}
+.pc-wl-menu-box {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    font-size: 10px;
+    color: var(--pc-accent);
+    border: 1px solid var(--pc-muted);
+    border-radius: 3px;
+}
+.pc-wl-menu-box.is-radio {
+    border-radius: 50%;
+}
+
+/* tabs, like a broker app's watchlist: scroll sideways, the open one underlined */
+.pc-wl-tabbar {
+    display: flex;
+    align-items: stretch;
+    flex: 0 0 auto;
+    border-bottom: 1px solid var(--pc-border);
+}
+.pc-wl-tabs {
+    display: flex;
+    align-items: stretch;
+    gap: 2px;
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 0 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+.pc-wl-tabacts {
+    display: flex;
+    align-items: center;
+    flex: 0 0 auto;
+    padding-right: 4px;
+    box-shadow: -10px 0 10px -6px var(--pc-bg); /* fades the tabs that scroll under it */
+}
+.pc-wl-tabs::-webkit-scrollbar {
+    display: none;
+}
+.pc-wl-tab {
+    flex: 0 0 auto;
+    padding: 9px 8px 7px;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    color: var(--pc-muted);
+    background: none;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    cursor: pointer;
+}
+.pc-wl-tab:hover {
+    color: var(--pc-text);
+}
+.pc-wl-tab.is-active {
+    color: var(--pc-text);
+    border-bottom-color: var(--pc-accent);
+}
+.pc-wl-tab.is-dropzone {
+    box-shadow: none;
+    background: color-mix(in srgb, var(--pc-accent) 22%, transparent);
+    border-radius: 4px 4px 0 0;
+}
+.pc-wl-tab-rename {
+    align-self: center;
+    margin: 4px 2px;
+    padding: 3px 6px;
+    font-weight: 600;
+}
+.pc-wl-tab-add,
+.pc-wl-edit {
+    flex: 0 0 auto;
+    font: inherit;
+    color: var(--pc-muted);
+    background: none;
+    border: 0;
+    cursor: pointer;
+}
+.pc-wl-tab-add {
+    font-size: 18px;
+    padding: 0 8px;
+}
+.pc-wl-edit {
+    padding: 0 6px;
+    font-size: 12px;
+    color: var(--pc-accent);
+}
+.pc-wl-tab-add:hover,
+.pc-wl-edit:hover {
+    color: var(--pc-text);
+}
+.pc-wl-edit.is-on {
+    font-weight: 700;
+}
+.pc-wl-tabtools {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--pc-border);
+    background: var(--pc-bg-2);
+}
+.pc-wl-tabtools[hidden] {
+    display: none;
+}
+.pc-wl-tabtools-label {
+    font-size: 11px;
+    color: var(--pc-muted);
+    margin-right: 2px;
+}
+.pc-wl-tabname {
+    flex: 1;
+    min-width: 0;
+}
+.pc-wl-tabdel.is-armed {
+    color: #fff;
+    background: var(--pc-down);
+    border-color: var(--pc-down);
+}
+.pc-wl-grip {
+    flex: 0 0 16px;
+    font-size: 16px;
+    line-height: 1;
+    text-align: center;
+    color: var(--pc-muted);
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+    padding: 8px 0;
+}
+.pc-wl-move {
+    flex: 0 0 22px;
+    padding: 0;
+    font: inherit;
+    color: var(--pc-accent);
+    background: none;
+    border: 0;
+    cursor: pointer;
+}
+.pc-wl.is-editing .pc-wl-x {
+    visibility: visible;
+}
+.pc-wl.is-editing .pc-wl-row {
+    cursor: default;
+    padding-left: 6px;
+}
+.pc-wl.is-editing .pc-wl-section .pc-wl-section-title {
+    cursor: text;
+}
+.is-dropzone-after {
+    box-shadow: inset 0 -2px 0 var(--pc-accent);
+}
+.pc-wl {
+    position: relative;
+}
+.pc-wl-menu {
+    position: absolute;
+    z-index: 30;
+    min-width: 160px;
+    max-height: 60%;
+    overflow: auto;
+    padding: 4px 0;
+    background: var(--pc-bg-2);
+    border: 1px solid var(--pc-bg-3);
+    border-radius: 6px;
+    box-shadow: 0 8px 24px rgb(0 0 0 / 45%);
+}
+.pc-wl-menu-head {
+    padding: 4px 12px;
+    font-size: 11px;
+    color: var(--pc-muted);
+}
+.pc-wl-menu button {
+    display: block;
+    width: 100%;
+    padding: 8px 12px;
+    text-align: left;
+    font: inherit;
+    color: var(--pc-text);
+    background: none;
+    border: 0;
+    cursor: pointer;
+}
+.pc-wl-menu button:hover {
+    background: var(--pc-bg-3);
+}
+.pc-wl-empty {
+    padding: 16px 14px;
+    color: var(--pc-muted);
+    line-height: 1.5;
 }
 .pc-wl-head {
     font-size: 11px;
@@ -1693,9 +2013,42 @@ body.is-demo .pc-about::after {
         display: none;
     }
 
-    /* Watchlist: roomier rows for fingers. */
+    /* The open side panel covers the chart grid, including the splitter of a 2-chart layout. */
+    .vela-workspace .vela-ws-splitter {
+        z-index: 24 !important;
+    }
+    .pc-wl.is-editing .pc-wl-cfg {
+        margin-left: 34px; /* the rows' → is wider here */
+    }
+
+    /* Watchlist: roomier rows and tabs for fingers. */
     .pc-wl-row {
         min-height: 44px;
+    }
+    .pc-wl-tab {
+        font-size: 15px;
+        padding: 11px 10px 9px;
+    }
+    .pc-wl-edit {
+        font-size: 14px;
+    }
+    .pc-wl-row.is-two {
+        min-height: 56px;
+    }
+    .pc-wl-title {
+        font-size: 15px;
+    }
+    .pc-wl-num {
+        font-size: 14px;
+    }
+    .pc-wl-cfg {
+        flex-basis: 28px;
+        font-size: 16px;
+    }
+    .pc-wl-move,
+    .pc-wl-x {
+        flex-basis: 28px;
+        min-height: 36px;
     }
 
     /* Screener: symbol and name stacked so the numbers get the room. */

@@ -18,6 +18,11 @@ export interface Tick {
     pc?: number;
     /** inside the regular session (pre/post-market ticks are false) */
     r: boolean;
+    /** outside it: which side */
+    x?: 'pre' | 'post';
+    /** bid / ask, when Yahoo sends them */
+    b?: number;
+    a?: number;
     /** minutes of delay (Oslo: 15) */
     dl?: number;
 }

@@ -174,7 +174,7 @@ SYMBOLS: list[tuple[str, str, str, str]] = [
 
 def default_watchlist() -> list[dict]:
     def section(title: str) -> dict:
-        return {"kind": "section", "title": title}
+        return {"kind": "tab", "title": title}  # each group is a tab of the watchlist
 
     def sym(t: str) -> dict:
         return {"kind": "symbol", "ticker": t}

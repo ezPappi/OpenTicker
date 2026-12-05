@@ -12,14 +12,43 @@ export interface SymbolRow {
     exchange?: string;
 }
 
+/** Pre- or post-market trading (US stocks and ETFs), vs the regular session's last price. */
+export interface ExtQuote {
+    kind: 'pre' | 'post';
+    price: number;
+    change?: number;
+    changePct?: number;
+    time: number;
+}
+
+/** An index's future, standing in for the index outside its session. */
+export interface FutQuote {
+    symbol: string;
+    name: string;
+    price: number;
+    change?: number;
+    changePct?: number;
+    prevClose?: number;
+    time?: number;
+}
+
 export interface Quote {
     ticker: string;
     last?: number;
     change?: number;
     changePct?: number | null;
+    prevClose?: number;
     time?: number;
     currency?: string;
     description?: string;
+    /** Yahoo's market state: PRE, REGULAR, POST, POSTPOST, PREPRE, CLOSED */
+    state?: string;
+    bid?: number;
+    ask?: number;
+    /** minutes the exchange's data is delayed */
+    delay?: number;
+    ext?: ExtQuote;
+    fut?: FutQuote;
 }
 
 export interface SavedScript {
@@ -77,7 +106,7 @@ export interface AlertEvent {
     seen: number;
 }
 
-export type WatchItem = { kind: 'section'; title: string } | { kind: 'symbol'; ticker: string };
+export type WatchItem = { kind: 'tab'; title: string } | { kind: 'section'; title: string } | { kind: 'symbol'; ticker: string };
 
 export class HttpError extends Error {
     constructor(

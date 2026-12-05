@@ -21,6 +21,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from . import alerts, auth, fundamentals, lists, live, markets, seed
+from . import quotes as quotes_mod
 from .auth import User, user_or_internal
 from .sources import DemoSource, YahooSource
 from .archive import Archive, Collector, archived_bases, watched_symbols
@@ -169,7 +170,6 @@ class SeriesCache:
 
 
 cache = SeriesCache()
-_quotes: dict[str, tuple[float, dict]] = {}
 
 
 async def symbol_meta(ticker: str) -> dict:
@@ -297,13 +297,9 @@ async def search(_: User, q: str) -> list[dict]:
     return await asyncio.to_thread(source.search, q[:60])
 
 
-async def _quote(ticker: str) -> dict:
-    hit = _quotes.get(ticker)
-    now = time.time()
-    if hit and now - hit[0] < 30:
-        return hit[1]
-    async with fetch_gate:
-        bars_, meta = await asyncio.to_thread(source.fetch, ticker, "1d", "5d")
+def _bar_quote(ticker: str) -> dict:
+    """A quote from the last two daily bars (blocking) — the fallback when Yahoo's quote endpoint has nothing."""
+    bars_, meta = source.fetch(ticker, "1d", "5d")
     q: dict = {"ticker": ticker}
     if bars_:
         last = bars_[-1]
@@ -312,18 +308,23 @@ async def _quote(ticker: str) -> dict:
             last=last[4],
             change=last[4] - prev,
             changePct=((last[4] - prev) / prev * 100) if prev else None,
+            prevClose=prev,
             time=last[0],
             currency=meta.get("currency"),
             description=meta.get("description"),
         )
-    _quotes[ticker] = (now, q)
     return q
+
+
+quote_book = quotes_mod.Quotes(SOURCE_NAME)
+_quote_lock = asyncio.Lock()  # one batch at a time; concurrent callers mostly hit the cache after it
 
 
 @app.get("/api/quotes")
 async def quotes(_: User, symbols: str) -> list[dict]:
     tickers = [s for s in dict.fromkeys(x.strip() for x in symbols.split(",")) if s][:100]
-    return list(await asyncio.gather(*(_quote(t) for t in tickers)))
+    async with _quote_lock:
+        return await asyncio.to_thread(quote_book.get, tickers, _bar_quote)
 
 
 # --------------------------------------------------------------------------- scripts
@@ -461,8 +462,8 @@ async def watchlist_put(user: User, items: list = Body(...)) -> dict:
     for it in items[:2000]:
         if not isinstance(it, dict):
             continue
-        if it.get("kind") == "section" and isinstance(it.get("title"), str):
-            clean.append({"kind": "section", "title": it["title"][:80]})
+        if it.get("kind") in ("tab", "section") and isinstance(it.get("title"), str):
+            clean.append({"kind": it["kind"], "title": it["title"][:80]})
         elif it.get("kind") == "symbol" and isinstance(it.get("ticker"), str):
             clean.append({"kind": "symbol", "ticker": it["ticker"][:40]})
     store.kv_put(_ukey(user, "watchlist"), json.dumps(clean))

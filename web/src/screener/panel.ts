@@ -5,7 +5,10 @@
 import { registerIcon, registerSidePanel, type WidgetContext } from '@luxalgo/vela/plugin';
 import { api, errorText, type SavedScript, type WatchItem } from '../api';
 import { alertConditionTitles } from '../panels/alerts';
-import { chartSymbol, symbolDescription, tickerOf } from '../panels/watchlist';
+import { chartSymbol, parseTabs, symbolDescription, tickerOf, watchGroups } from '../panels/watchlist';
+
+const parseTabsTickers = (items: WatchItem[]): string[] =>
+    parseTabs(items).flatMap((t) => t.items.flatMap((i) => (i.kind === 'symbol' ? [i.ticker] : [])));
 import { library } from '../scripts';
 import { lsKey } from '../session';
 import { AskBar, field, h, Modal } from '../ui';
@@ -220,22 +223,9 @@ class Screener {
     private colTitle = (id: string): string => this.allColumns().find((c) => c.id === id)?.title ?? id.replace(/^[pa]:/, '');
 
     // ── lists ───────────────────────────────────────────────────────────────────────
-    private watchSections(): { title: string; tickers: string[] }[] {
-        const out: { title: string; tickers: string[] }[] = [];
-        let cur: { title: string; tickers: string[] } | null = null;
-        for (const it of this.watchlist) {
-            if (it.kind === 'section') {
-                cur = { title: it.title, tickers: [] };
-                out.push(cur);
-            } else {
-                if (!cur) {
-                    cur = { title: 'Unsorted', tickers: [] };
-                    out.push(cur);
-                }
-                cur.tickers.push(it.ticker);
-            }
-        }
-        return out;
+    /** Watchlist tabs, and the sections inside them. */
+    private watchSections(): { title: string; label: string; tickers: string[] }[] {
+        return watchGroups(this.watchlist);
     }
 
     private async resolveList(): Promise<{ ticker: string; description: string }[]> {
@@ -246,7 +236,7 @@ class Screener {
         } else if (l.kind === 'watchlist') {
             this.watchlist = await api.watchlist().catch(() => this.watchlist);
             const secs = this.watchSections();
-            const tickers = l.section == null ? secs.flatMap((s) => s.tickers) : (secs.find((s) => s.title === l.section)?.tickers ?? []);
+            const tickers = l.section == null ? parseTabsTickers(this.watchlist) : (secs.find((s) => s.title === l.section)?.tickers ?? []);
             items = tickers.map((t) => ({ ticker: t, description: symbolDescription(t) }));
         } else {
             items = l.tickers.map((t) => ({ ticker: t, description: symbolDescription(t) }));
@@ -391,9 +381,9 @@ class Screener {
         const opt = (value: string, label: string, selected: boolean) => h('option', { value, selected }, label);
         const cur = this.cfg.list;
         const wl = h('optgroup', { label: 'Your watchlist' });
-        wl.append(opt('wl:*', 'Watchlist — all', cur.kind === 'watchlist' && cur.section == null));
+        wl.append(opt('wl:*', 'All tabs', cur.kind === 'watchlist' && cur.section == null));
         for (const s of this.watchSections()) {
-            wl.append(opt(`wl:${s.title}`, `Watchlist — ${s.title} (${s.tickers.length})`, cur.kind === 'watchlist' && cur.section === s.title));
+            wl.append(opt(`wl:${s.title}`, `${s.label.includes(' › ') ? '   ' : ''}${s.label} (${s.tickers.length})`, cur.kind === 'watchlist' && cur.section === s.title));
         }
         list.append(wl);
         const groups = new Map<string, HTMLOptGroupElement>();

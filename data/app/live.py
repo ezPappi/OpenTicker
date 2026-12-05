@@ -13,7 +13,8 @@ alert engine, with the internal token) over a WebSocket:
     → {"op": "unsub", "symbols": ["AAPL"]}               ← {"type": "status", "live": true, …}
 
 A tick is {"s": symbol, "p": price, "t": ms, "v": day volume, "c": change, "cp": change %,
-"pc": previous close, "r": regular session?, "dl": delay in minutes (Oslo)}.
+"pc": previous close, "r": regular session?, "x": "pre"/"post" when not, "b"/"a": bid/ask
+when Yahoo sends them, "dl": delay in minutes (Oslo)}.
 """
 
 from __future__ import annotations
@@ -92,6 +93,19 @@ def _in_session(ticker: str, ms: int) -> bool:
     return int(a) <= hhmm < int(b)
 
 
+def _ext_kind(ticker: str, ms: int, mh: int) -> str:
+    """'pre' or 'post' for a trade outside the regular session."""
+    if mh == MH_POST:
+        return "post"
+    _prefix, tz, session = markets.venue(ticker)
+    try:
+        local = datetime.fromtimestamp(ms / 1000, ZoneInfo(tz))
+        opens = int(session.split("-", 1)[0]) if session and "-" in session else 930
+    except (ValueError, OSError):
+        return "post"
+    return "pre" if local.weekday() < 5 and local.hour * 100 + local.minute < opens else "post"
+
+
 def to_tick(d: dict) -> dict | None:
     """A decoded Yahoo message → our compact tick (None if it carries no price)."""
     sym = d.get("id")
@@ -114,6 +128,12 @@ def to_tick(d: dict) -> dict | None:
     else:
         regular = True
     tick: dict[str, Any] = {"s": sym, "p": price, "t": t, "r": regular}
+    if not regular:
+        tick["x"] = _ext_kind(sym, t, mh)
+    for src, dst in (("bid", "b"), ("ask", "a")):
+        v = _num(d.get(src))
+        if v is not None and v > 0:
+            tick[dst] = v
     vol = _num(d.get("day_volume"))
     if vol is not None:
         tick["v"] = int(vol)
