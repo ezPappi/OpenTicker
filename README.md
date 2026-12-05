@@ -143,6 +143,8 @@ The API is documented at `/api/docs`. In the browser console, `window.openticker
 
 ## Licences
 
-`pinets` and `@luxalgo/vela-pinets` are **AGPL-3.0**, so the web app and the engine are AGPL-3.0 as a whole. Private self-hosting for you and people you invite carries no extra obligations beyond offering them the source, which this repository is. Vela is Apache-2.0 and requires its attribution to stay visible, which the chart watermark and the footer cover.
+The code in this repository is under the [MIT licence](LICENSE).
+
+Two dependencies, `pinets` and `@luxalgo/vela-pinets`, are **AGPL-3.0**. The built web app and engine include them, so as a whole they fall under AGPL-3.0: anyone who runs them for other people must offer those people the source. Private self-hosting for you and people you invite needs nothing more than a link to this repository. Vela is Apache-2.0 and requires its attribution to stay visible, which the chart watermark and the footer cover.
 
 Pine Script® is a trademark of TradingView, Inc. This project is not affiliated with TradingView, LuxAlgo or Yahoo.

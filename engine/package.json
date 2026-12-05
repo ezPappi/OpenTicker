@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "license": "AGPL-3.0-only",
+  "license": "MIT",
   "scripts": { "start": "node src/main.js" },
   "dependencies": { "pinets": "0.13.1" }
 }
