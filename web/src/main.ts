@@ -4,6 +4,7 @@ import { fixIpadStandalone } from './ipad';
 import { trackPaneLayout } from './persistence';
 import { trackEvents } from './events';
 import { trackLayouts } from './layouts';
+import { trackDrawings } from './drawings';
 import { trackLegendChange } from './legend';
 import './panels/pine-editor';
 import './panels/alerts';
@@ -77,6 +78,7 @@ async function boot(): Promise<void> {
     trackPaneLayout(ws);
     trackEvents(ws);
     trackLayouts(ws);
+    trackDrawings(ws);
     trackLegendChange(ws);
     (window as unknown as { openticker: unknown }).openticker = ws; // handy in the browser console
 

@@ -6,6 +6,7 @@
 import { registerIcon, registerWidgetAction } from '@luxalgo/vela/plugin';
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
 import { api } from './api';
+import { forgetDrawings } from './drawings';
 import { getWorkspace } from './scripts';
 import { AskBar, h, Modal } from './ui';
 
@@ -108,6 +109,7 @@ async function open(ws: VelaWorkspace, id: string): Promise<void> {
     switching = true;
     try {
         index.current = id;
+        forgetDrawings(ws);
         ws.applyState(doc);
         await saveIndex();
     } finally {
@@ -152,6 +154,7 @@ async function createEmpty(ws: VelaWorkspace, name: string): Promise<void> {
     try {
         index.current = meta.id;
         index.items.push(meta);
+        forgetDrawings(ws);
         ws.applyState(doc);
         const res = await api.putState(docKey(meta.id), JSON.stringify(ws.getState()));
         if (!res.ok) throw new Error(`saving failed (HTTP ${res.status})`);
