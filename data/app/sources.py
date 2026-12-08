@@ -182,10 +182,13 @@ class DemoSource:
         )
         return base * math.exp(lp - 0.0004 * 20000)
 
-    def _bar(self, ticker: str, t0: int, span_ms: int) -> Bar:
+    def _bar(self, ticker: str, t0: int, span_ms: int, gap: bool = False) -> Bar:
         n = 8
         pts = [self._price(ticker, t0 + span_ms * i // n) for i in range(n + 1)]
         vol = 1000 + self._h(ticker, "v", t0) % 500_000
+        if gap:
+            # Daily bars open with an overnight gap (±1.5 %) from the previous close, like real ones.
+            pts[0] = round(pts[0] * (1 + ((self._h(ticker, "gap", t0) % 301) - 150) / 10_000), 4)
         return (t0, pts[0], max(pts), min(pts), pts[-1], float(vol))
 
     def fetch(self, ticker: str, base: str, period: str) -> tuple[list[Bar], dict]:
@@ -207,7 +210,7 @@ class DemoSource:
             d = start_day
             while d <= today:
                 if base == "1d" and trading_day(d):
-                    bars.append(self._bar(ticker, _day_ms(d), 86_400_000))
+                    bars.append(self._bar(ticker, _day_ms(d), 86_400_000, gap=True))
                 elif base == "1wk" and d.weekday() == 0:
                     bars.append(self._bar(ticker, _day_ms(d), 7 * 86_400_000))
                 elif base == "1mo" and d.day == 1:

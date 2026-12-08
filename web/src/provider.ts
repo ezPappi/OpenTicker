@@ -3,6 +3,7 @@
 import { DataUnavailableError, type DataProvider, type OHLCV, type SymbolDescriptor, type SymbolInfo } from '@luxalgo/vela';
 import { api, HttpError, type RawBar } from './api';
 import { live, type Tick } from './live';
+import { recordBars } from './closes';
 
 /** Tickers in the chart's symbol index (from /api/symbols at boot). */
 export const indexedTickers = new Set<string>();
@@ -55,7 +56,9 @@ export function createYahooProvider(): DataProvider {
     const getBars: DataProvider['getBars'] = async (ticker, timeframe, range) => {
         try {
             const { bars } = await withRetry(() => api.bars(ticker, timeframe, range));
-            return toBars(bars);
+            const out = toBars(bars);
+            recordBars(ticker, timeframe, out);
+            return out;
         } catch (e) {
             if (e instanceof HttpError && e.status === 422) {
                 throw new DataUnavailableError({ reason: 'timeframe', finest: '1', default: '1D' });
@@ -109,7 +112,12 @@ export function createYahooProvider(): DataProvider {
         // newest two bars are still fetched from the data service — at the start, whenever a
         // tick belongs to a candle we don't have yet, and every minute to settle volume and
         // anything missed — and that polling takes over completely if the stream is down.
-        subscribe(ticker, timeframe, onBar) {
+        subscribe(ticker, timeframe, emit) {
+            // Every bar handed to the chart also goes into the previous-close index.
+            const onBar = (b: OHLCV) => {
+                recordBars(ticker, timeframe, [b]);
+                emit(b);
+            };
             let stopped = false;
             let timer: ReturnType<typeof setTimeout> | undefined;
             let bar: OHLCV | null = null;

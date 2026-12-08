@@ -1,8 +1,10 @@
 import './styles.css';
+import { fixIpadStandalone } from './ipad';
 // Plugins register at import time, before the workspace is built.
 import { trackPaneLayout } from './persistence';
 import { trackEvents } from './events';
 import { trackLayouts } from './layouts';
+import { trackLegendChange } from './legend';
 import './panels/pine-editor';
 import './panels/alerts';
 import './panels/account';
@@ -19,6 +21,8 @@ import { setMe } from './session';
 import { createYahooProvider } from './provider';
 import { library, setWorkspace } from './scripts';
 import { createServerStorage } from './storage';
+
+fixIpadStandalone();
 
 async function boot(): Promise<void> {
     const app = document.getElementById('app') as HTMLElement;
@@ -73,6 +77,7 @@ async function boot(): Promise<void> {
     trackPaneLayout(ws);
     trackEvents(ws);
     trackLayouts(ws);
+    trackLegendChange(ws);
     (window as unknown as { openticker: unknown }).openticker = ws; // handy in the browser console
 
     if (health.source === 'demo') {

@@ -2075,6 +2075,15 @@ body {
     padding-left: env(safe-area-inset-left);
     padding-right: env(safe-area-inset-right);
 }
+/* iPad home-screen app (see ipad.ts): the page is told the screen is a strip shorter than it
+   is, while being drawn from the top under the status bar. Make the page that strip taller
+   and move the content down by it: clear of the status bar's blur, down to the bottom edge. */
+html.pc-ipad-gap {
+    height: calc(100% + var(--pc-ipad-gap, 0px));
+}
+html.pc-ipad-gap body {
+    padding-top: calc(env(safe-area-inset-top) + var(--pc-ipad-gap, 0px));
+}
 .pc-about {
     font-size: 12px;
     line-height: 1.6;

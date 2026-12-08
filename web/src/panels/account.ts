@@ -1,9 +1,10 @@
 // Account settings (email, password), user administration for admins, and log out.
 
+import { displayInfo } from '../ipad';
 import { registerIcon, registerWidgetAction } from '@luxalgo/vela/plugin';
 import { api, errorText } from '../api';
 import { getMe, setMe, type Me } from '../session';
-import { AskBar, field, h, ICON_SVG, Modal } from '../ui';
+import { AskBar, field, h, ICON_SVG, Modal, isTouch } from '../ui';
 
 registerIcon('pc-user', ICON_SVG.user);
 
@@ -165,6 +166,7 @@ export function openAccount(): void {
         const about = h('div', { class: 'pc-about' });
         about.innerHTML = credits.innerHTML;
         m.body.append(h('h3', { class: 'pc-section' }, 'About'), about);
+        if (isTouch()) m.body.append(h('div', { class: 'pc-about pc-about-display' }, displayInfo()));
     }
 
     m.footer.append(
