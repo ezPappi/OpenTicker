@@ -8,6 +8,7 @@ import type { VelaWorkspace } from '@luxalgo/vela/workspace';
 import { api } from './api';
 import { forgetDrawings } from './drawings';
 import { getWorkspace } from './scripts';
+import { lastUserInput } from './storage';
 import { AskBar, h, Modal } from './ui';
 
 interface LayoutMeta {
@@ -37,6 +38,10 @@ let index: LayoutIndex = { current: null, items: [] };
 let loaded: Promise<void> | null = null;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let switching = false;
+// A copy from another device was just applied: hold autosave back while it settles, unless
+// you've touched this device since (see beforeRemoteWorkspace).
+let remoteAt = 0;
+let remoteUntil = 0;
 
 const newId = () => `l${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 const current = (): LayoutMeta | undefined => index.items.find((i) => i.id === index.current);
@@ -84,6 +89,7 @@ async function saveCurrent(ws: VelaWorkspace): Promise<void> {
 
 function scheduleSave(ws: VelaWorkspace): void {
     if (switching || !current()) return;
+    if (Date.now() < remoteUntil && lastUserInput() <= remoteAt) return;
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
         saveTimer = null;
@@ -357,6 +363,25 @@ function refreshButton(): void {
     getWorkspace()?.refreshActions(); // the topbar only re-reads contributed actions on request
 }
 refreshButton();
+
+/**
+ * The workspace is about to be replaced by a newer copy from another device (storage.ts).
+ * That device may have switched layouts, so re-read which one is open, and hold this
+ * device's autosave back until the copy has settled — otherwise it would be written into
+ * the layout this device *thought* was open.
+ */
+export async function beforeRemoteWorkspace(settleMs = 3_000): Promise<void> {
+    remoteAt = Date.now();
+    remoteUntil = remoteAt + settleMs;
+    if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+    }
+    loaded = null;
+    await load();
+    remoteUntil = Date.now() + settleMs; // counted from when the copy is actually applied
+    refreshButton();
+}
 
 /** Start autosaving the open layout (called once from main). */
 export function trackLayouts(ws: VelaWorkspace): void {

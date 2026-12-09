@@ -241,6 +241,15 @@ class Store:
         r = self._one("SELECT value FROM kv WHERE key = ?", (key,))
         return r["value"] if r else None
 
+    def kv_get_rev(self, key: str) -> tuple[str, int] | None:
+        """Value and revision (the last write's time in ms) — how devices tell a newer copy."""
+        r = self._one("SELECT value, updated FROM kv WHERE key = ?", (key,))
+        return (r["value"], int(r["updated"] * 1000)) if r else None
+
+    def kv_rev(self, key: str) -> int | None:
+        r = self._one("SELECT updated FROM kv WHERE key = ?", (key,))
+        return int(r["updated"] * 1000) if r else None
+
     def kv_put(self, key: str, value: str) -> None:
         self._x(
             "INSERT INTO kv (key, value, updated) VALUES (?, ?, ?) "

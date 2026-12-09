@@ -3,7 +3,7 @@ import { fixIpadStandalone } from './ipad';
 // Plugins register at import time, before the workspace is built.
 import { trackPaneLayout } from './persistence';
 import { trackEvents } from './events';
-import { trackLayouts } from './layouts';
+import { beforeRemoteWorkspace, trackLayouts } from './layouts';
 import { trackDrawings } from './drawings';
 import { trackLegendChange } from './legend';
 import './panels/pine-editor';
@@ -32,13 +32,14 @@ async function boot(): Promise<void> {
     // A session that expires (or a user an admin disabled) lands back on the login screen.
     setUnauthorizedHandler(() => window.location.reload());
 
-    const [{ storage, hadState }, symbols, health] = await Promise.all([
+    const [server, symbols, health] = await Promise.all([
         createServerStorage('workspace'),
         api.symbols().catch(() => []),
         fetch('/api/health')
             .then((r) => r.json() as Promise<{ source: string }>)
             .catch(() => ({ source: 'unknown' })),
     ]);
+    const { storage, hadState } = server;
     noteSymbols(symbols);
     void library.load().catch(() => undefined);
 
@@ -81,6 +82,13 @@ async function boot(): Promise<void> {
     trackDrawings(ws);
     trackLegendChange(ws);
     (window as unknown as { openticker: unknown }).openticker = ws; // handy in the browser console
+
+    // Same account on several devices: pick up the tickers, drawings and indicators changed
+    // elsewhere — when this one comes back to the foreground, and every few seconds while open.
+    server.follow(async (doc) => {
+        await beforeRemoteWorkspace(4_000);
+        ws.applyState(JSON.parse(doc));
+    }, 4_000);
 
     if (health.source === 'demo') {
         document.body.classList.add('is-demo');

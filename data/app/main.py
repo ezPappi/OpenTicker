@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -414,15 +415,25 @@ def _ukey(user: dict, key: str) -> str:
     return f"u:{user['id']}:{key}"
 
 
+# Workspace documents carry a revision (the time of the last write, in ms): devices poll it
+# to pick up changes made elsewhere, and send the revision their copy is based on (`base`)
+# so a device that was asleep can't overwrite newer work with its old copy (409 instead).
+
+
+@app.get("/api/state/{key}/rev")
+async def state_rev(key: str, user: User) -> dict:
+    return {"rev": store.kv_rev(_ukey(user, f"state:{key}"))}
+
+
 @app.get("/api/state/{key}")
 async def state_get(key: str, user: User) -> Response:
-    v = store.kv_get(_ukey(user, f"state:{key}"))
-    if v is None:
+    got = store.kv_get_rev(_ukey(user, f"state:{key}"))
+    if got is None:
         return Response(status_code=404)
-    return PlainTextResponse(v, headers={"Cache-Control": "no-store"})
+    return PlainTextResponse(got[0], headers={"Cache-Control": "no-store", "X-State-Rev": str(got[1])})
 
 
-async def _state_put(key: str, request: Request, user: dict) -> dict:
+async def _state_put(key: str, request: Request, user: dict, base: int | None) -> Response:
     body = await request.body()
     if len(body) > MAX_STATE_BYTES:
         raise HTTPException(413, "state too large")
@@ -431,18 +442,27 @@ async def _state_put(key: str, request: Request, user: dict) -> dict:
         json.loads(text)
     except ValueError:
         raise HTTPException(400, "state must be JSON")
-    store.kv_put(_ukey(user, f"state:{key}"), text)
-    return {"ok": True}
+    k = _ukey(user, f"state:{key}")
+    with _state_lock:
+        cur = store.kv_rev(k)
+        if base is not None and cur is not None and cur > base:
+            return JSONResponse({"detail": "changed on another device", "rev": cur}, status_code=409)
+        store.kv_put(k, text)
+        rev = store.kv_rev(k)
+    return JSONResponse({"ok": True, "rev": rev})
+
+
+_state_lock = threading.Lock()  # check-then-write of a revision is one step
 
 
 @app.put("/api/state/{key}")
-async def state_put(key: str, request: Request, user: User) -> dict:
-    return await _state_put(key, request, user)
+async def state_put(key: str, request: Request, user: User, base: int | None = None) -> Response:
+    return await _state_put(key, request, user, base)
 
 
 @app.post("/api/state/{key}")  # navigator.sendBeacon only does POST
-async def state_post(key: str, request: Request, user: User) -> dict:
-    return await _state_put(key, request, user)
+async def state_post(key: str, request: Request, user: User, base: int | None = None) -> Response:
+    return await _state_put(key, request, user, base)
 
 
 @app.delete("/api/state/{key}")

@@ -261,10 +261,19 @@ class Watchlist {
             void this.refreshQuotes();
             this.syncLive(this.visible);
         });
+        // Back from the background (phone app resumed, tab re-focused): catch up at once.
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState !== 'visible' || !this.visible) return;
+            void this.refreshOwn();
+            void this.refreshShared();
+        });
         this.timer = setInterval(() => {
             if (!this.visible || document.visibilityState !== 'visible') return;
             void this.refreshQuotes();
-            if (++this.sharedTick % 2 === 0) void this.refreshShared(); // owners' edits show up within a minute
+            if (++this.sharedTick % 2 === 0) {
+                void this.refreshShared(); // owners' edits show up within a minute
+                void this.refreshOwn(); // and your own, made on another device
+            }
         }, 30_000);
     }
 
@@ -280,6 +289,7 @@ class Watchlist {
         if (v) {
             void this.refreshQuotes();
             void this.refreshShared();
+            void this.refreshOwn();
         }
         this.syncLive(v);
     }
@@ -324,6 +334,32 @@ class Watchlist {
         const i = key ? this.tabs.findIndex((t) => t.owner && sharedKey(t) === key) : this.tabs.indexOf(was);
         this.active = i >= 0 ? i : Math.min(this.active, own.length - 1);
         if (this.editing && this.tab.owner) this.editing = false;
+        this.render();
+        this.syncLive(this.visible);
+        void this.refreshQuotes();
+    }
+
+    /** Your own tabs as changed on another device: reload them, keeping the open tab open. */
+    private async refreshOwn(): Promise<void> {
+        if (this.editing || this.menu || this.searchInput.value) return; // don't pull the rug mid-edit
+        let items: WatchItem[];
+        try {
+            items = await api.watchlist();
+        } catch {
+            return;
+        }
+        if (this.editing || this.menu) return;
+        const mine = flatten(this.tabs);
+        if (JSON.stringify(items) === JSON.stringify(mine)) return;
+        const was = this.tab;
+        const fresh = parseTabs(items);
+        // parseTabs() gives tabs saved without an id a new one: keep ours for those.
+        if (fresh.length === mine.filter((i) => i.kind === 'tab').length)
+            fresh.forEach((t, i) => (t.id = items.some((x) => x.kind === 'tab' && x.id === t.id) ? t.id : (this.tabs[i]?.id ?? t.id)));
+        const shared = this.tabs.filter((t) => t.owner);
+        this.tabs = [...fresh, ...shared];
+        const i = was.owner ? this.tabs.findIndex((t) => t.owner && sharedKey(t) === sharedKey(was)) : this.tabs.findIndex((t) => !t.owner && t.id === was.id);
+        this.active = i >= 0 ? i : Math.min(this.active, this.tabs.length - 1);
         this.render();
         this.syncLive(this.visible);
         void this.refreshQuotes();

@@ -236,9 +236,23 @@ export const api = {
         if (!res.ok) throw new HttpError(res.status, null);
         return res.text();
     },
-    putState: (key: string, value: string) =>
-        fetch(`/api/state/${q(key)}`, { method: 'PUT', body: value, headers: { 'Content-Type': 'application/json' } }),
+    /** The document and its revision (time of the last write, ms), or null if there is none. */
+    getStateRev: async (key: string): Promise<{ value: string; rev: number } | null> => {
+        const res = await fetch(`/api/state/${q(key)}`, { cache: 'no-store' });
+        if (res.status === 404) return null;
+        if (!res.ok) throw new HttpError(res.status, null);
+        return { value: await res.text(), rev: Number(res.headers.get('X-State-Rev')) || 0 };
+    },
+    /** Just the revision: cheap enough to poll. */
+    stateRev: async (key: string): Promise<number | null> => {
+        const res = await fetch(`/api/state/${q(key)}/rev`, { cache: 'no-store' });
+        if (!res.ok) throw new HttpError(res.status, null);
+        return ((await res.json()) as { rev: number | null }).rev;
+    },
+    /** `base`: the revision this copy started from — the server answers 409 if it has a newer one. */
+    putState: (key: string, value: string, base?: number) =>
+        fetch(`/api/state/${q(key)}${base ? `?base=${base}` : ''}`, { method: 'PUT', body: value, headers: { 'Content-Type': 'application/json' } }),
     deleteState: (key: string) => fetch(`/api/state/${q(key)}`, { method: 'DELETE' }),
-    beaconState: (key: string, value: string) =>
-        navigator.sendBeacon(`/api/state/${q(key)}`, new Blob([value], { type: 'application/json' })),
+    beaconState: (key: string, value: string, base?: number) =>
+        navigator.sendBeacon(`/api/state/${q(key)}${base ? `?base=${base}` : ''}`, new Blob([value], { type: 'application/json' })),
 };
