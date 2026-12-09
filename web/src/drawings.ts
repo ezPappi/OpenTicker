@@ -23,7 +23,12 @@ type Doc = ReturnType<Chart['drawings']['toJSON']>;
 const docs = new WeakMap<Chart, Map<string, Doc>>();
 const hooked = new WeakSet<Chart>();
 
-const keyOf = (symbol: string | undefined): string => (symbol ?? '').replace(/^yahoo:/i, '');
+/** One key per Yahoo ticker, whatever prefix the chart reports ('yahoo:EQNR.OL', 'OSL:EQNR.OL', 'EQNR.OL'). */
+const keyOf = (symbol: string | undefined): string => {
+    const s = symbol ?? '';
+    const i = s.indexOf(':');
+    return i >= 0 ? s.slice(i + 1) : s;
+};
 
 function docsOf(chart: Chart): Map<string, Doc> {
     let m = docs.get(chart);
@@ -55,11 +60,13 @@ function hookChart(chart: Chart): void {
         if (cause !== 'symbol') save();
     });
     chart.on('market:changed', ({ symbol, prev }) => {
-        // A timeframe change keeps the drawings. A restored state that switches the symbol
+        // A timeframe change keeps the drawings. Vela clears on any change of the symbol
+        // string, even to another spelling of the same ticker ('yahoo:EQNR.OL' → 'EQNR.OL'),
+        // so compare the strings here, not the keys. A restored state that switches the symbol
         // has already put its own drawings on the chart, so only an empty chart is filled.
         // (Vela raises drawing:replaced only when there was something to remove, so that
         // event cannot tell us when a switch happened.)
-        if (keyOf(symbol) === keyOf(prev.symbol) || chart.drawings.toJSON().drawings.length) return;
+        if (symbol === prev.symbol || chart.drawings.toJSON().drawings.length) return;
         const doc = docsOf(chart).get(keyOf(symbol));
         if (doc) chart.drawings.fromJSON(doc);
     });
@@ -100,7 +107,8 @@ registerStatePersistence({
         hookChart(ctx.chart);
         const m = new Map<string, Doc>();
         if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
-            for (const [sym, doc] of Object.entries(payload)) if (isDoc(doc) && doc.drawings.length) m.set(sym, doc);
+            // keyOf(): documents saved under a prefixed key ('OSL:EQNR.OL') join the ticker's own
+            for (const [sym, doc] of Object.entries(payload)) if (isDoc(doc) && doc.drawings.length) m.set(keyOf(sym), doc);
         }
         // Not remember(): during applyState the chart still shows the previous layout's
         // drawings here. The state's own drawings arrive next, as a 'load'.
