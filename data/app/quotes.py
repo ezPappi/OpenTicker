@@ -75,6 +75,7 @@ def normalize(r: dict) -> dict:
         "currency": r.get("currency"),
         "description": r.get("longName") or r.get("shortName"),
         "state": r.get("marketState"),
+        "tz": r.get("exchangeTimezoneName"),  # the exchange's time zone: where its "day" starts
     }
     for k in ("bid", "ask"):
         v = _num(r.get(k))
@@ -193,6 +194,8 @@ class Quotes:
         for t in tickers:
             q = dict(self._cache.get(t, (0, {"ticker": t}))[1])
             q["ticker"] = t
+            if not q.get("tz"):
+                q["tz"] = markets.venue(t)[1]
             if t in futs:
                 sym, name = futs[t]
                 attach_future(q, self._cache.get(sym, (0, None))[1], name)

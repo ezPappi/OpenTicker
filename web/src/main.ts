@@ -6,6 +6,8 @@ import { trackEvents } from './events';
 import { beforeRemoteWorkspace, trackLayouts } from './layouts';
 import { trackDrawings } from './drawings';
 import { trackLegendChange } from './legend';
+import { trackTitle } from './title';
+import { trackExtendedHours } from './exthours';
 import './panels/pine-editor';
 import './panels/alerts';
 import './panels/account';
@@ -81,6 +83,8 @@ async function boot(): Promise<void> {
     trackLayouts(ws);
     trackDrawings(ws);
     trackLegendChange(ws);
+    trackTitle(ws);
+    trackExtendedHours(ws);
     (window as unknown as { openticker: unknown }).openticker = ws; // handy in the browser console
 
     // Same account on several devices: pick up the tickers, drawings and indicators changed

@@ -27,6 +27,7 @@ from . import quotes as quotes_mod
 from .auth import User, user_or_internal
 from .sources import DemoSource, YahooSource
 from .archive import Archive, Collector, archived_bases, watched_symbols
+from .dailyfix import DailyRepair
 from .state import DATA_DIR, store
 from .universe import Universe
 from .timeframes import BASES, Bar, Timeframe, aggregate, parse_timeframe, slice_bars
@@ -110,8 +111,10 @@ class SeriesCache:
         self._agg: dict[tuple[str, str], tuple[int, list[Bar]]] = {}
         self._max = max_entries
 
-    async def get(self, ticker: str, base: str, fresh: bool) -> Series:
-        key = (ticker, base)
+    async def get(self, ticker: str, base: str, fresh: bool, ext: bool = False) -> Series:
+        """`ext`: the extended tape (pre- + post-market) — a series of its own, not archived."""
+        key = (ticker, base + "+ext" if ext else base)
+        archived = bool(archive and archive.enabled_for(base) and not ext)
         lock = self._locks.setdefault(key, asyncio.Lock())
         async with lock:
             now = time.time()
@@ -119,26 +122,30 @@ class SeriesCache:
             cfg = BASES[base]
             if entry is None or (not entry.bars and now - entry.full_at > 60):
                 async with fetch_gate:
-                    bars, meta = await asyncio.to_thread(source.fetch, ticker, base, cfg["full"])
-                if archive and archive.enabled_for(base):
+                    bars, meta = await asyncio.to_thread(source.fetch, ticker, base, cfg["full"], ext)
+                if archived:
                     if bars:
                         await asyncio.to_thread(archive.save, ticker, base, bars)
                     else:  # Yahoo unavailable: serve what the archive has
                         bars = await asyncio.to_thread(archive.latest, ticker, base, 5000)
+                if base == "1d":
+                    bars = await asyncio.to_thread(self._fix_daily, ticker, bars, meta)
                 entry = Series(bars=bars, meta=meta, full_at=now, tail_at=now, version=1)
                 entry.saved_upto = bars[-1][0] if bars else 0
                 self._entries[key] = entry
             elif fresh and entry.bars and now - entry.tail_at > cfg["ttl"]:
                 entry.tail_at = now
                 async with fetch_gate:
-                    tail, meta = await asyncio.to_thread(source.fetch, ticker, base, cfg["tail"])
+                    tail, meta = await asyncio.to_thread(source.fetch, ticker, base, cfg["tail"], ext)
                 if tail:
                     first = tail[0][0]
                     entry.bars = [b for b in entry.bars if b[0] < first] + tail
                     entry.version += 1
                     if meta:
                         entry.meta = meta
-                    if archive and archive.enabled_for(base):
+                    if base == "1d":
+                        entry.bars = await asyncio.to_thread(self._fix_daily, ticker, entry.bars, entry.meta)
+                    if archived:
                         archive.save(ticker, base, [b for b in tail if b[0] >= entry.saved_upto])
                         entry.saved_upto = tail[-1][0]
             self._entries.move_to_end(key)
@@ -147,9 +154,19 @@ class SeriesCache:
                 self._agg.pop(old, None)
             return entry
 
-    async def extend_back(self, ticker: str, base: str, entry: Series, count: int) -> bool:
+    @staticmethod
+    def _fix_daily(ticker: str, bars: list[Bar], meta: dict) -> list[Bar]:
+        """Fill recent sessions Yahoo's daily history left out (see dailyfix.py)."""
+        tz = meta.get("timezone") or markets.venue(ticker)[1]
+        try:
+            return daily_repair.repair(ticker, bars, tz, always_open=markets.classify(ticker) == "crypto")
+        except Exception as exc:  # noqa: BLE001 - a repair must never break the chart
+            log.warning("daily repair failed for %s: %s", ticker, exc)
+            return bars
+
+    async def extend_back(self, ticker: str, base: str, entry: Series, count: int, ext: bool = False) -> bool:
         """Prepend up to `count` older bars from the archive; False when there are none."""
-        if not archive or not archive.enabled_for(base) or not entry.bars or len(entry.bars) > 500_000:
+        if ext or not archive or not archive.enabled_for(base) or not entry.bars or len(entry.bars) > 500_000:
             return False
         older = await asyncio.to_thread(archive.before, ticker, base, entry.bars[0][0], count)
         if not older:
@@ -171,6 +188,7 @@ class SeriesCache:
         return bars
 
 
+daily_repair = DailyRepair(source)
 cache = SeriesCache()
 
 
@@ -193,7 +211,9 @@ async def health() -> dict:
 
 
 @app.get("/api/bars")
-async def bars(request: Request, _: Reader, symbol: str, tf: str, to: int | None = None, limit: int | None = None) -> Response:
+async def bars(
+    request: Request, _: Reader, symbol: str, tf: str, to: int | None = None, limit: int | None = None, session: str | None = None
+) -> Response:
     frm: int | None = None
     if "from" in request.query_params:  # `from` is a Python keyword
         try:
@@ -206,12 +226,15 @@ async def bars(request: Request, _: Reader, symbol: str, tf: str, to: int | None
         return JSONResponse({"unavailable": {"reason": "timeframe", "finest": "1", "default": "1D"}}, status_code=422)
     now_ms = int(time.time() * 1000)
     fresh = to is None or to >= now_ms - 3 * 86_400_000
-    entry = await cache.get(symbol, timeframe.base, fresh=fresh)
+    # Pre-/post-market candles: intraday charts of US stocks set to ETH (Vela's session switch).
+    ext = session in ("extended", "all") and timeframe.is_intraday and markets.extended_session(symbol) is not None
+    entry = await cache.get(symbol, timeframe.base, fresh=fresh, ext=ext)
+    agg_key = tf + "+ext" if ext else tf
     if archive and timeframe.is_intraday and _ is not None:
         archive.touch(symbol)  # charted by a user: keep collecting its intraday bars
     if limit is not None:
         limit = max(1, min(limit, 20_000))
-    series = cache.aggregated(symbol, tf, entry, timeframe)
+    series = cache.aggregated(symbol, agg_key, entry, timeframe)
     out = slice_bars(series, frm, to, limit)
     # Scrolling back past what Yahoo still has: page older bars in from the archive.
     for _round in range(8):
@@ -220,9 +243,9 @@ async def bars(request: Request, _: Reader, symbol: str, tf: str, to: int | None
         if not short:
             break
         want = max(2000, (limit or 500) * timeframe.factor + timeframe.factor)
-        if not await cache.extend_back(symbol, timeframe.base, entry, want):
+        if not await cache.extend_back(symbol, timeframe.base, entry, want, ext):
             break
-        series = cache.aggregated(symbol, tf, entry, timeframe)
+        series = cache.aggregated(symbol, agg_key, entry, timeframe)
         out = slice_bars(series, frm, to, limit)
     body = json.dumps({"bars": [[b[0], b[1], b[2], b[3], b[4], b[5]] for b in out]}, separators=(",", ":"))
     return Response(body, media_type="application/json", headers={"Cache-Control": "no-store"})
@@ -245,6 +268,9 @@ async def info(_: Reader, symbol: str) -> dict:
     }
     if meta.get("session"):
         out["session"] = meta["session"]
+        ext = markets.extended_session(symbol)
+        if ext:
+            out["session_extended"] = ext  # Vela's RTH/ETH switch then offers pre-/post-market
     if meta.get("type") in ("index", "forex"):
         out["volume"] = False
     return out
@@ -301,7 +327,9 @@ async def search(_: User, q: str) -> list[dict]:
 
 def _bar_quote(ticker: str) -> dict:
     """A quote from the last two daily bars (blocking) — the fallback when Yahoo's quote endpoint has nothing."""
-    bars_, meta = source.fetch(ticker, "1d", "5d")
+    bars_, meta = source.fetch(ticker, "1d", "1mo")
+    if bars_:
+        bars_ = SeriesCache._fix_daily(ticker, bars_, meta)  # Yahoo may have left out yesterday
     q: dict = {"ticker": ticker}
     if bars_:
         last = bars_[-1]

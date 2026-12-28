@@ -33,10 +33,11 @@ class YahooSource:
 
         self._yf = yf
 
-    def fetch(self, ticker: str, base: str, period: str) -> tuple[list[Bar], dict]:
+    def fetch(self, ticker: str, base: str, period: str, prepost: bool = False) -> tuple[list[Bar], dict]:
+        """`prepost`: include pre-market and after-hours bars (intraday, US stocks only)."""
         m = re.fullmatch(r"(\d+)d", period)
         if base == "1m" and m and int(m.group(1)) > 7:
-            return self._fetch_chunked(ticker, base, int(m.group(1)))
+            return self._fetch_chunked(ticker, base, int(m.group(1)), prepost)
         t = self._yf.Ticker(ticker)
         try:
             df = t.history(
@@ -44,7 +45,7 @@ class YahooSource:
                 interval=base,
                 auto_adjust=False,  # split-adjusted, not dividend-adjusted (TradingView default)
                 actions=False,
-                prepost=False,
+                prepost=prepost,
                 raise_errors=True,
                 timeout=20,
             )
@@ -53,7 +54,7 @@ class YahooSource:
             return [], {}
         return self._convert(df, base), self._meta(ticker, dict(getattr(t, "history_metadata", None) or {}))
 
-    def _fetch_chunked(self, ticker: str, base: str, days: int) -> tuple[list[Bar], dict]:
+    def _fetch_chunked(self, ticker: str, base: str, days: int, prepost: bool = False) -> tuple[list[Bar], dict]:
         """Yahoo serves 1-minute bars for the last 30 days, but at most 7 days per request."""
         t = self._yf.Ticker(ticker)
         end = datetime.now(timezone.utc)
@@ -63,7 +64,7 @@ class YahooSource:
         while end > start_all:
             start = max(start_all, end - timedelta(days=7))
             try:
-                df = t.history(start=start, end=end, interval=base, auto_adjust=False, actions=False, prepost=False, raise_errors=True, timeout=20)
+                df = t.history(start=start, end=end, interval=base, auto_adjust=False, actions=False, prepost=prepost, raise_errors=True, timeout=20)
                 for b in self._convert(df, base):
                     merged[b[0]] = b
                 meta = meta or dict(getattr(t, "history_metadata", None) or {})
@@ -191,8 +192,11 @@ class DemoSource:
             pts[0] = round(pts[0] * (1 + ((self._h(ticker, "gap", t0) % 301) - 150) / 10_000), 4)
         return (t0, pts[0], max(pts), min(pts), pts[-1], float(vol))
 
-    def fetch(self, ticker: str, base: str, period: str) -> tuple[list[Bar], dict]:
+    def fetch(self, ticker: str, base: str, period: str, prepost: bool = False) -> tuple[list[Bar], dict]:
         prefix, tz, session = markets.venue(ticker)
+        ext = markets.extended_session(ticker) if prepost else None
+        if ext and BASES[base]["minutes"] is not None:
+            session = ext  # demo: trade the whole extended tape
         kind = markets.classify(ticker)
         zone = ZoneInfo(tz)
         now = int(time.time() * 1000)
@@ -247,7 +251,7 @@ class DemoSource:
             "type": kind,
             "priceHint": 2,
             "prefix": prefix,
-            "session": session if kind not in ("forex", "futures") else None,
+            "session": markets.venue(ticker)[2] if kind not in ("forex", "futures") else None,
         }
         return bars, meta
 

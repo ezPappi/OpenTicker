@@ -72,6 +72,17 @@ def classify(ticker: str) -> str:
     return "stock"
 
 
+US_EXTENDED = "0400-2000"  # pre-market 04:00–09:30, after-hours 16:00–20:00 (New York)
+
+
+def extended_session(ticker: str) -> str | None:
+    """The extended tape (pre- + post-market) where Yahoo has one: US-listed stocks and ETFs."""
+    if classify(ticker) != "stock":
+        return None
+    prefix, tz, _session = venue(ticker)
+    return US_EXTENDED if prefix == "US" and tz == "America/New_York" else None
+
+
 def venue(ticker: str) -> tuple[str, str, str | None]:
     """(prefix, time zone, regular session) guessed from the ticker alone."""
     t = ticker.upper()

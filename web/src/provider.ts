@@ -7,6 +7,8 @@ import { recordBars } from './closes';
 
 /** Tickers in the chart's symbol index (from /api/symbols at boot). */
 export const indexedTickers = new Set<string>();
+/** Tickers whose metadata declares pre-/post-market trading (US stocks and ETFs). */
+export const extendedTickers = new Set<string>();
 
 const toBars = (rows: RawBar[]): OHLCV[] =>
     rows.map(([time, open, high, low, close, volume]) => ({ time, open, high, low, close, volume }));
@@ -57,7 +59,7 @@ export function createYahooProvider(): DataProvider {
         try {
             const { bars } = await withRetry(() => api.bars(ticker, timeframe, range));
             const out = toBars(bars);
-            recordBars(ticker, timeframe, out);
+            recordBars(ticker, timeframe, out, range.session);
             return out;
         } catch (e) {
             if (e instanceof HttpError && e.status === 422) {
@@ -95,6 +97,7 @@ export function createYahooProvider(): DataProvider {
                     .then((i) => {
                         // PineTS reads syminfo.tickerid from here; request.security(syminfo.tickerid, …)
                         // must get a symbol the chart can resolve.
+                        if (i.session_extended) extendedTickers.add(ticker);
                         const prefix = typeof i.prefix === 'string' ? i.prefix : '';
                         const tickerid = prefix && indexedTickers.has(ticker) ? `${prefix}:${ticker}` : `yahoo:${ticker}`;
                         return { ...i, tickerid, main_tickerid: tickerid, root: ticker } as unknown as SymbolInfo;
@@ -112,10 +115,13 @@ export function createYahooProvider(): DataProvider {
         // newest two bars are still fetched from the data service — at the start, whenever a
         // tick belongs to a candle we don't have yet, and every minute to settle volume and
         // anything missed — and that polling takes over completely if the stream is down.
-        subscribe(ticker, timeframe, emit) {
+        subscribe(ticker, timeframe, emit, opts) {
+            // RTH/ETH switch: on an extended (ETH) intraday chart, pre-market and after-hours
+            // trades move the candles too.
+            const session = opts?.session;
             // Every bar handed to the chart also goes into the previous-close index.
             const onBar = (b: OHLCV) => {
-                recordBars(ticker, timeframe, [b]);
+                recordBars(ticker, timeframe, [b], session);
                 emit(b);
             };
             let stopped = false;
@@ -127,6 +133,7 @@ export function createYahooProvider(): DataProvider {
             let pushTimer: ReturnType<typeof setTimeout> | null = null;
             const intraday = isIntraday(timeframe);
             const span = spanMs(timeframe);
+            const extended = intraday && (session === 'extended' || session === 'all');
 
             const push = () => {
                 if (pushTimer || !bar) return;
@@ -138,7 +145,7 @@ export function createYahooProvider(): DataProvider {
             const refresh = (): Promise<void> => {
                 if (refreshing) return refreshing;
                 lastRefresh = Date.now();
-                refreshing = getBars(ticker, timeframe, { limit: 2 })
+                refreshing = getBars(ticker, timeframe, { limit: 2, session })
                     .then((bars) => {
                         if (stopped || !bars.length) return;
                         for (const b of bars) onBar(b);
@@ -154,7 +161,8 @@ export function createYahooProvider(): DataProvider {
 
             const onTick = (t: Tick) => {
                 if ((window as unknown as { pcDebugLive?: boolean }).pcDebugLive) console.log('[live]', ticker, timeframe, t, bar);
-                if (stopped || !t.r || !bar) return; // the chart shows the regular session only
+                // RTH charts (and daily ones) show the regular session only.
+                if (stopped || !bar || (!t.r && !(extended && t.x))) return;
                 const vol = t.v ?? null;
                 if (t.t < bar.time) return; // older than the candle we have
                 if (rolledOver(bar.time, t.t, timeframe, span)) {

@@ -1953,6 +1953,16 @@ body.is-demo .pc-attribution::after {
 }
 
 
+/* ------------------------------------------------------------------ legend: the day's change */
+
+.pc-sl-day {
+    margin-left: 8px;
+    white-space: nowrap;
+}
+.pc-sl-day[hidden] {
+    display: none;
+}
+
 /* ------------------------------------------------------------------ chart layouts */
 
 .pc-lay-list {

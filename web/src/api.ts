@@ -41,6 +41,8 @@ export interface Quote {
     time?: number;
     currency?: string;
     description?: string;
+    /** the exchange's time zone, e.g. America/New_York */
+    tz?: string;
     /** Yahoo's market state: PRE, REGULAR, POST, POSTPOST, PREPRE, CLOSED */
     state?: string;
     bid?: number;
@@ -169,8 +171,9 @@ export const api = {
     /** Company data: overview | financials | analysis | filings. */
     fundamentals: <T>(what: 'overview' | 'financials' | 'analysis' | 'filings' | 'events', params: Record<string, string>) =>
         req<T>(`/api/fundamentals/${what}?${new URLSearchParams(params)}`),
-    bars: (symbol: string, tf: string, range: { from?: number; to?: number; limit?: number }) => {
+    bars: (symbol: string, tf: string, range: { from?: number; to?: number; limit?: number; session?: string }) => {
         const p = new URLSearchParams({ symbol, tf });
+        if (range.session && range.session !== 'regular') p.set('session', range.session);
         if (range.from != null) p.set('from', String(Math.floor(range.from)));
         if (range.to != null) p.set('to', String(Math.floor(range.to)));
         if (range.limit != null) p.set('limit', String(range.limit));
