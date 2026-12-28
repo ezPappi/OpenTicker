@@ -8,6 +8,7 @@ import { trackDrawings } from './drawings';
 import { trackLegendChange } from './legend';
 import { trackTitle } from './title';
 import { trackExtendedHours } from './exthours';
+import { trackSessionShade } from './sessionshade';
 import './panels/pine-editor';
 import './panels/alerts';
 import './panels/account';
@@ -85,6 +86,7 @@ async function boot(): Promise<void> {
     trackLegendChange(ws);
     trackTitle(ws);
     trackExtendedHours(ws);
+    trackSessionShade(ws);
     (window as unknown as { openticker: unknown }).openticker = ws; // handy in the browser console
 
     // Same account on several devices: pick up the tickers, drawings and indicators changed
