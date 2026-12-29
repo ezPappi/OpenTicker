@@ -67,6 +67,71 @@ export function openAccount(): void {
         h('div', { class: 'pc-row' }, pwBtn, pwMsg),
     );
 
+    // ---- apps connected through the MCP connector (Claude)
+    const conns = h('div', { class: 'pc-conns' });
+    const mcpUrl = `${window.location.origin}/mcp`;
+    const copyUrl = h('button', { class: 'pc-btn' }, 'Copy');
+    copyUrl.addEventListener('click', () => {
+        void navigator.clipboard?.writeText(mcpUrl).then(() => (copyUrl.textContent = 'Copied'));
+    });
+    const renderConns = async () => {
+        let list: Awaited<ReturnType<typeof api.connections>> = [];
+        try {
+            list = await api.connections();
+        } catch {
+            conns.replaceChildren(h('span', { class: 'pc-field-hint' }, 'Could not load connected apps.'));
+            return;
+        }
+        if (!list.length) {
+            conns.replaceChildren(h('span', { class: 'pc-field-hint' }, 'No apps connected.'));
+            return;
+        }
+        const when = (t: number | null) => (t ? new Date(t * 1000).toLocaleString() : '—');
+        conns.replaceChildren(
+            ...list.map((c) =>
+                h(
+                    'div',
+                    { class: 'pc-conn' },
+                    h(
+                        'span',
+                        {},
+                        h('b', {}, c.client),
+                        h('span', { class: 'pc-field-hint' }, ` ${c.host} · ${c.scopes.includes('write') ? 'read and change' : 'read only'}`),
+                        h('br'),
+                        h('span', { class: 'pc-field-hint' }, `Connected ${when(c.created)} · last used ${when(c.lastUsed)}`),
+                    ),
+                    h(
+                        'button',
+                        {
+                            class: 'pc-btn',
+                            onclick: async () => {
+                                if (!(await ask.confirm(`Disconnect ${c.client}? It loses access at once.`, 'Disconnect'))) return;
+                                try {
+                                    await api.disconnect(c.id);
+                                } catch (e) {
+                                    m.showError(errorText(e));
+                                }
+                                void renderConns();
+                            },
+                        },
+                        'Disconnect',
+                    ),
+                ),
+            ),
+        );
+    };
+    m.body.append(
+        h('h3', { class: 'pc-section' }, 'Connected apps'),
+        h(
+            'p',
+            { class: 'pc-field-hint' },
+            'Let Claude read prices and your watchlists, alerts and scripts, and change them if you allow it. In Claude: Settings → Connectors → Add custom connector, with this address:',
+        ),
+        h('div', { class: 'pc-row' }, h('input', { class: 'pc-input', readonly: true, value: mcpUrl, onfocus: (e: Event) => (e.target as HTMLInputElement).select() }), copyUrl),
+        conns,
+    );
+    void renderConns();
+
     // ---- users (admins)
     if (me.isAdmin) {
         const table = h('div', { class: 'pc-users' });

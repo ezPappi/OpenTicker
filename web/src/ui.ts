@@ -74,6 +74,7 @@ export class AskBar {
                 h('button', { class: 'pc-btn', onclick: () => this.finish(null) }, 'Cancel'),
             );
             this.el.hidden = false;
+            this.el.scrollIntoView({ block: 'nearest' });
         });
         return v === 'yes';
     }

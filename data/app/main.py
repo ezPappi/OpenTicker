@@ -22,7 +22,7 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
-from . import alerts, auth, fundamentals, lists, live, markets, seed
+from . import alerts, auth, fundamentals, lists, live, markets, mcptools, oauth, seed
 from . import quotes as quotes_mod
 from .auth import User, user_or_internal
 from .sources import DemoSource, YahooSource
@@ -56,13 +56,17 @@ if SOURCE_NAME != "demo" and os.environ.get("OPENTICKER_UNIVERSE", "true").lower
     universe.start()
 fetch_gate = asyncio.Semaphore(MAX_CONCURRENT_FETCHES)
 
-app = FastAPI(title="OpenTicker data service", docs_url="/api/docs", openapi_url="/api/openapi.json")
+app = FastAPI(
+    title="OpenTicker data service", docs_url="/api/docs", openapi_url="/api/openapi.json", lifespan=mcptools.lifespan
+)
 app.include_router(auth.router)
 app.include_router(alerts.router)
 app.include_router(alerts.internal)
 app.include_router(fundamentals.router)
 app.include_router(lists.router)
 app.include_router(live.router)
+app.include_router(oauth.router)  # OAuth for the MCP connector (/.well-known/..., /api/oauth/...)
+app.router.routes.append(mcptools.route)  # /mcp
 lists.init(DATA_DIR / "screener_lists.json", universe.symbols, SOURCE_NAME == "demo")
 
 Reader = Annotated[dict | None, Depends(user_or_internal)]
@@ -210,27 +214,26 @@ async def health() -> dict:
     return {"ok": True, "source": source.name, "symbols": universe.status()}
 
 
-@app.get("/api/bars")
-async def bars(
-    request: Request, _: Reader, symbol: str, tf: str, to: int | None = None, limit: int | None = None, session: str | None = None
-) -> Response:
-    frm: int | None = None
-    if "from" in request.query_params:  # `from` is a Python keyword
-        try:
-            frm = int(request.query_params["from"])
-        except ValueError:
-            raise HTTPException(400, "bad 'from'")
+class BadTimeframe(ValueError):
+    pass
+
+
+async def load_bars(
+    symbol: str, tf: str, frm: int | None = None, to: int | None = None, limit: int | None = None,
+    session: str | None = None, charted: bool = True,
+) -> list:
+    """Bars [time ms, open, high, low, close, volume] for a symbol and timeframe (shared by /api/bars and MCP)."""
     try:
         timeframe = parse_timeframe(tf)
-    except ValueError:
-        return JSONResponse({"unavailable": {"reason": "timeframe", "finest": "1", "default": "1D"}}, status_code=422)
+    except ValueError as exc:
+        raise BadTimeframe(tf) from exc
     now_ms = int(time.time() * 1000)
     fresh = to is None or to >= now_ms - 3 * 86_400_000
     # Pre-/post-market candles: intraday charts of US stocks set to ETH (Vela's session switch).
     ext = session in ("extended", "all") and timeframe.is_intraday and markets.extended_session(symbol) is not None
     entry = await cache.get(symbol, timeframe.base, fresh=fresh, ext=ext)
     agg_key = tf + "+ext" if ext else tf
-    if archive and timeframe.is_intraday and _ is not None:
+    if archive and timeframe.is_intraday and charted:
         archive.touch(symbol)  # charted by a user: keep collecting its intraday bars
     if limit is not None:
         limit = max(1, min(limit, 20_000))
@@ -247,6 +250,23 @@ async def bars(
             break
         series = cache.aggregated(symbol, agg_key, entry, timeframe)
         out = slice_bars(series, frm, to, limit)
+    return out
+
+
+@app.get("/api/bars")
+async def bars(
+    request: Request, _: Reader, symbol: str, tf: str, to: int | None = None, limit: int | None = None, session: str | None = None
+) -> Response:
+    frm: int | None = None
+    if "from" in request.query_params:  # `from` is a Python keyword
+        try:
+            frm = int(request.query_params["from"])
+        except ValueError:
+            raise HTTPException(400, "bad 'from'")
+    try:
+        out = await load_bars(symbol, tf, frm, to, limit, session, charted=_ is not None)
+    except BadTimeframe:
+        return JSONResponse({"unavailable": {"reason": "timeframe", "finest": "1", "default": "1D"}}, status_code=422)
     body = json.dumps({"bars": [[b[0], b[1], b[2], b[3], b[4], b[5]] for b in out]}, separators=(",", ":"))
     return Response(body, media_type="application/json", headers={"Cache-Control": "no-store"})
 

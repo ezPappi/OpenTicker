@@ -263,8 +263,14 @@ Resource use is roughly 150 MB for `data`, 100–300 MB for `engine` (depending 
 | **Alerts never fire, and the engine log says "waiting for /data/internal.token"** | The `var/` folder must belong to uid 10001: `sudo chown -R 10001:10001 /docker/openticker/var && docker compose restart`. |
 | **An alert shows "Stopped"** | Its Pine script failed on the server. Hover the alert to see the error, fix the script, then edit and save the alert (or press ▶). |
 | **The build is killed (exit 137)** | Out of memory during `npm run build`. Add swap (step 2) and run the build again. |
+| **Claude says "Couldn't reach the MCP server"** | Claude's servers (`160.79.104.0/21`) must reach `https://charts.example.com/mcp` over the internet. `curl -si https://charts.example.com/mcp -X POST` from outside should answer **401** with a `WWW-Authenticate: Bearer resource_metadata=…` header, and `curl -s https://charts.example.com/.well-known/oauth-protected-resource/mcp` should show `"resource":"https://charts.example.com/mcp"`. If it shows `http://`, the host nginx isn't sending `X-Forwarded-Proto $scheme`; or set `OPENTICKER_PUBLIC_URL=https://charts.example.com` in `.env` and run `docker compose up -d data`. A firewall or fail2ban rule that blocks unknown IPs also blocks Claude. |
+| **Claude says "Authorization with the MCP server failed"** | `docker compose logs data \| grep oauth` shows the failing step. Remove the connector in Claude and add it again (that registers a fresh client). |
 | **A user forgot their password** | An admin opens Account → Users → **Reset password**. |
 | **You forgot the admin password** | `docker compose exec data python -c "from app.auth import hash_password; from app.state import store; u=store.user_by_name('admin'); store.user_update(u['id'], password_hash=hash_password('NewPassword123'))"`, then log in and change it. |
+
+## Connecting Claude (December 2026)
+
+Nothing to configure: after updating, each user adds `https://charts.example.com/mcp` in Claude under **Settings → Connectors → Add custom connector** and signs in with their OpenTicker account (README → *Connect Claude*). The host nginx file needs no change — everything goes through `location /` to the web container, which routes `/mcp`, `/.well-known/oauth-*` and `/api/oauth/*` to the data service. If you set `OPENTICKER_PUBLIC_URL`, it must be `https://charts.example.com` (no trailing slash): it becomes the connector's address.
 
 ## If your nginx runs in a container
 

@@ -184,6 +184,9 @@ export const api = {
     addSymbol: (s: SymbolRow) => req<SymbolRow>('/api/symbols', { method: 'POST', body: JSON.stringify(s) }),
     search: (text: string) => req<SymbolRow[]>(`/api/search?q=${q(text)}`),
     sharedWatchlists: () => req<SharedTab[]>('/api/watchlist/shared'),
+    connections: () =>
+        req<{ id: string; client: string; host: string; scopes: string[]; created: number; lastUsed: number | null }[]>('/api/oauth/connections'),
+    disconnect: (id: string) => req<{ ok: boolean }>(`/api/oauth/connections/${encodeURIComponent(id)}`, { method: 'DELETE' }),
     quotes: (tickers: string[]) => req<Quote[]>(`/api/quotes?symbols=${tickers.map(q).join(',')}`),
 
     scripts: () => req<SavedScript[]>('/api/scripts'),

@@ -116,6 +116,10 @@ body.is-demo .pc-attribution::after {
     padding: 6px 10px;
     background: var(--pc-bg-2);
     border-bottom: 1px solid var(--pc-border);
+    /* stays in view when the question is asked from further down a scrolled dialog */
+    position: sticky;
+    top: 0;
+    z-index: 3;
 }
 .pc-askbar[hidden] {
     display: none;
@@ -2316,3 +2320,15 @@ body.is-demo .pc-about::after {
         grid-template-columns: 72px 58px minmax(0, 1fr);
     }
 }
+
+/* Account → Connected apps (MCP connector) */
+.pc-conns { margin-top: 8px; }
+.pc-conn {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--pc-border);
+}
+.pc-conn > span { min-width: 0; overflow-wrap: anywhere; }

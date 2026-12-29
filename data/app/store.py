@@ -73,6 +73,41 @@ CREATE TABLE IF NOT EXISTS events (
     seen INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS events_user ON events(user_id, id);
+CREATE TABLE IF NOT EXISTS oauth_clients (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    redirect_uris TEXT NOT NULL,
+    secret_hash TEXT,
+    created REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS oauth_codes (
+    code_hash TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL REFERENCES oauth_clients(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    redirect_uri TEXT NOT NULL,
+    challenge TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    resource TEXT,
+    expires REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS oauth_grants (
+    id TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL REFERENCES oauth_clients(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    scope TEXT NOT NULL,
+    resource TEXT,
+    created REAL NOT NULL,
+    last_used REAL
+);
+CREATE INDEX IF NOT EXISTS oauth_grants_user ON oauth_grants(user_id);
+CREATE TABLE IF NOT EXISTS oauth_tokens (
+    token_hash TEXT PRIMARY KEY,
+    grant_id TEXT NOT NULL REFERENCES oauth_grants(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    expires REAL NOT NULL,
+    used REAL
+);
+CREATE INDEX IF NOT EXISTS oauth_tokens_grant ON oauth_tokens(grant_id);
 """
 
 
@@ -200,6 +235,97 @@ class Store:
 
     def sessions_purge(self) -> None:
         self._x("DELETE FROM sessions WHERE expires < ?", (time.time(),))
+
+    # ----- OAuth (MCP connector) -----
+    def oauth_client_create(self, name: str, redirect_uris: list[str], secret_hash: str | None) -> dict:
+        cid = "pc_" + uuid.uuid4().hex
+        self._x(
+            "INSERT INTO oauth_clients (id, name, redirect_uris, secret_hash, created) VALUES (?, ?, ?, ?, ?)",
+            (cid, name, json.dumps(redirect_uris), secret_hash, time.time()),
+        )
+        return self.oauth_client(cid)  # type: ignore[return-value]
+
+    def oauth_client(self, cid: str) -> dict | None:
+        r = self._one("SELECT * FROM oauth_clients WHERE id = ?", (cid,))
+        if r:
+            r["redirect_uris"] = json.loads(r["redirect_uris"])
+        return r
+
+    def oauth_code_create(self, code_hash: str, client_id: str, uid: int, redirect_uri: str, challenge: str,
+                          scope: str, resource: str | None, ttl: float) -> None:
+        self._x(
+            "INSERT INTO oauth_codes (code_hash, client_id, user_id, redirect_uri, challenge, scope, resource, expires) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (code_hash, client_id, uid, redirect_uri, challenge, scope, resource, time.time() + ttl),
+        )
+
+    def oauth_code_take(self, code_hash: str) -> dict | None:
+        """A code works once: fetch and delete in one step."""
+        with self._lock:
+            r = self._one("SELECT * FROM oauth_codes WHERE code_hash = ?", (code_hash,))
+            self._x("DELETE FROM oauth_codes WHERE code_hash = ?", (code_hash,))
+        return r if r and r["expires"] >= time.time() else None
+
+    def oauth_grant_create(self, client_id: str, uid: int, scope: str, resource: str | None) -> str:
+        gid = uuid.uuid4().hex[:16]
+        now = time.time()
+        self._x(
+            "INSERT INTO oauth_grants (id, client_id, user_id, scope, resource, created, last_used) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (gid, client_id, uid, scope, resource, now, now),
+        )
+        return gid
+
+    def oauth_grants_for(self, uid: int) -> list[dict]:
+        return self._all(
+            "SELECT g.id, g.scope, g.created, g.last_used, c.name AS client, c.redirect_uris FROM oauth_grants g "
+            "JOIN oauth_clients c ON c.id = g.client_id WHERE g.user_id = ? ORDER BY g.created DESC",
+            (uid,),
+        )
+
+    def oauth_grant_delete(self, gid: str, uid: int | None = None) -> bool:
+        if uid is None:
+            return self._x("DELETE FROM oauth_grants WHERE id = ?", (gid,)).rowcount > 0
+        return self._x("DELETE FROM oauth_grants WHERE id = ? AND user_id = ?", (gid, uid)).rowcount > 0
+
+    def oauth_grant_touch(self, gid: str) -> None:
+        self._x("UPDATE oauth_grants SET last_used = ? WHERE id = ?", (time.time(), gid))
+
+    def oauth_token_create(self, token_hash: str, gid: str, kind: str, ttl: float) -> None:
+        self._x(
+            "INSERT INTO oauth_tokens (token_hash, grant_id, kind, expires) VALUES (?, ?, ?, ?)",
+            (token_hash, gid, kind, time.time() + ttl),
+        )
+
+    def oauth_token(self, token_hash: str, kind: str) -> dict | None:
+        """The token with its grant, client and user; None if unknown or expired."""
+        r = self._one(
+            "SELECT t.grant_id, t.expires, t.used, g.client_id, g.user_id, g.scope, g.resource, g.last_used, "
+            "u.username, u.disabled FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id "
+            "JOIN users u ON u.id = g.user_id WHERE t.token_hash = ? AND t.kind = ?",
+            (token_hash, kind),
+        )
+        return r if r and r["expires"] >= time.time() else None
+
+    def oauth_token_use(self, token_hash: str) -> bool:
+        """Mark a refresh token used (rotation); False if it already was."""
+        return self._x(
+            "UPDATE oauth_tokens SET used = ? WHERE token_hash = ? AND used IS NULL", (time.time(), token_hash)
+        ).rowcount > 0
+
+    def oauth_token_delete(self, token_hash: str) -> None:
+        self._x("DELETE FROM oauth_tokens WHERE token_hash = ?", (token_hash,))
+
+    def oauth_purge(self) -> None:
+        now = time.time()
+        self._x("DELETE FROM oauth_codes WHERE expires < ?", (now,))
+        # Rotated refresh tokens are kept a day, to spot one being replayed.
+        self._x("DELETE FROM oauth_tokens WHERE expires < ? OR (used IS NOT NULL AND used < ?)", (now, now - 86400))
+        self._x("DELETE FROM oauth_grants WHERE id NOT IN (SELECT grant_id FROM oauth_tokens)")
+        # Every new connection registers a client: drop those that never got (or lost) a grant.
+        self._x(
+            "DELETE FROM oauth_clients WHERE created < ? AND id NOT IN (SELECT client_id FROM oauth_grants)",
+            (now - 86400,),
+        )
 
     # ----- scripts -----
     _SCRIPT_COLS = (

@@ -62,7 +62,8 @@ To try it without Yahoo, set `OPENTICKER_SOURCE=demo` in `.env`. Prices are then
 | **Pine Screener** | The funnel icon on the right. Pick a list, a Pine script and a timeframe, press **Scan**. Each plot of the script becomes a column and each `alertcondition()` a ✓ column. **+ Filter** adds conditions: greater/less than, between, crosses (up/down) another column or a value, or an alert condition is true. **⋯** sets how many bars back a cross or condition may be ("within N bars"), whether to ignore the forming bar, and how much history to load. Click a row to open it on the chart; click a column header to sort. **Save as…** keeps the screen. The four *Screener: …* example scripts (moving averages, momentum, volume & volatility, trend template) are made for it, but any indicator works. Scans run in your browser (a few symbols in parallel); the server only serves the bars. The first scan of a list fetches each symbol from Yahoo, so a 500-symbol list takes a few minutes the first time and seconds afterwards. |
 | **Events on the chart** | Dividends (**D**), earnings (**E**, orange when upcoming) and splits (**S**) sit on a lane above the time axis. Hover a marker for the amount or EPS vs estimate, click it for details. The calendar icon at the bottom of the right toolbar hides or shows them; chart settings → **Events** switches each kind on or off. |
 | **On a phone** | Open the site and log in: below ~640 px (or ~920 px on a touch screen) the chart gets one bottom bar (symbol, timeframe, indicators, drawings, **⋮** and settings). Everything else — Watchlist, Alerts, Company, Pine Screener, Pine Editor, Alert, Account and the events switch — is in the **⋮** menu. Pinch to zoom, drag to pan, long-press to read values, double-tap a pane to maximize it. **Install it as an app:** on iPhone/iPad, Safari → Share → *Add to Home Screen*; on Android, Chrome → ⋮ → *Install app* (or *Add to Home screen*). It then opens full screen without the browser bars and shows an offline page when there's no connection. On an iPad, iPadOS 26 tells an installed web app the screen is a status-bar-sized strip shorter than it is while drawing it from the top; OpenTicker measures that strip and moves the app down by it, so the chart isn't under the status bar's blur and reaches the bottom edge. *Account → About* shows the measurements (screen, page size, correction) on a touch device. The site must be on https (it is behind your certbot setup). |
-| **Account** | The person icon: your email for alerts, password, log out. Admins also manage users there. |
+| **Account** | The person icon: your email for alerts, password, **Connected apps** (Claude), log out. Admins also manage users there. |
+| **Claude** | Ask Claude about your charts — see [Connect Claude](#connect-claude-mcp). |
 
 ## Alerts
 
@@ -91,6 +92,25 @@ Home Assistant example: create an automation with a *Webhook* trigger (id `opent
 
 The automation then reads `trigger.json.symbol` and the other fields.
 
+## Connect Claude (MCP)
+
+OpenTicker has an MCP server at **`https://<your OpenTicker>/mcp`**, so Claude can read prices and your watchlists, alerts, layouts and Pine scripts — and, if you allow it, change them. Every user connects their own account.
+
+1. In Claude (claude.ai or the desktop app): **Settings → Connectors → Add custom connector**. Name: *OpenTicker*. URL: `https://charts.example.com/mcp` (your address; Account → *Connected apps* shows it with a **Copy** button). Leave the OAuth client ID and secret empty.
+2. Click **Connect**. A OpenTicker page opens: sign in, then choose whether Claude may also **Change** things (tick it for write access) and click **Allow**.
+3. In a chat, enable OpenTicker in the tools menu and ask, e.g. *"Which stocks in my Uranium tab are up more than 5 % today, and how do they look on the daily chart?"*, *"Add CCJ and NXE to a new Uranium tab, section Miners"*, *"Alert me when AAPL closes above 300"*, *"Write a Pine indicator that marks 52-week highs and save it"*.
+
+Once added on claude.ai it also works in the Claude mobile apps. Claude Code: `claude mcp add --transport http openticker https://charts.example.com/mcp`, then `/mcp` to sign in.
+
+| Tools | |
+|---|---|
+| Read | `search_symbols`, `get_quotes` (last, change on the day, bid/ask, pre-market/after-hours or the index future), `get_price_history` (any timeframe, optional extended hours), `get_symbol_info`, `get_fundamentals` (overview, financials, analysis, filings, events), `get_watchlists` (yours and those shared with you), `list_alerts`, `get_alert_history`, `list_chart_layouts`, `list_pine_scripts`, `get_pine_script` |
+| Change (needs *Change*) | `add_to_watchlist` (into a tab and section, created if missing), `remove_from_watchlist`, `manage_watchlist_tab` (create, rename, delete, share, unshare, add/remove section), `create_price_alert`, `update_alert` (pause, resume, delete), `save_pine_script` |
+
+Changes show up in the open app within a minute (watchlist) or at once (alerts, scripts). **Account → Connected apps** lists every connection with what it may do and when it was last used; **Disconnect** cuts it off at once. To switch between read-only and read+change, disconnect and connect again.
+
+How it's secured: OAuth 2.1 with PKCE (S256) and dynamic client registration; codes are sent only to Claude's callback (`https://claude.ai/api/mcp/auth_callback`) or to loopback addresses (Claude Code) — add others with `OPENTICKER_OAUTH_REDIRECTS`. Access tokens last an hour, refresh tokens are rotated on every use (an old one used again disconnects the app), and tokens are stored hashed. Disabling or deleting a user ends their connections. Claude's servers reach yours from `160.79.104.0/21`, so the site must be reachable from the internet on port 443.
+
 ## Limitations
 
 - **Yahoo data is unofficial.** It's delayed for most exchanges and rate-limited. If charts or alerts stop updating, `docker compose logs data` shows why, and updating `yfinance` in `data/requirements.txt` is the usual fix. The data service caches per symbol, so many users and alerts on one symbol cost a single upstream request.
@@ -109,7 +129,9 @@ The automation then reads `trigger.json.symbol` and the other fields.
 | Variable | Default | |
 |---|---|---|
 | `OPENTICKER_BIND` / `OPENTICKER_PORT` | `127.0.0.1` / `8080` | Where the web UI listens on the host. |
-| `OPENTICKER_PUBLIC_URL` | empty | Your URL, used for the link in alert emails. |
+| `OPENTICKER_PUBLIC_URL` | empty | Your URL (`https://charts.example.com`), used for the link in alert emails and as the MCP connector's address. When empty, the address the request came in on is used. |
+| `OPENTICKER_OAUTH_REDIRECTS` | empty | Extra OAuth callback URLs for MCP clients other than Claude, comma-separated. |
+| `OPENTICKER_OAUTH_REFRESH_DAYS` | `90` | A connected app (Claude) not used for this long has to connect again. |
 | `OPENTICKER_SOURCE` | `yahoo` | `yahoo` or `demo`. |
 | `OPENTICKER_ARCHIVE` | `5m,15m,30m,1h` | Intraday intervals to archive. Add `1m` for 1-minute bars (roughly 3× the space). Empty turns the archive off. Rough disk use per stock symbol and year: ~2–3 MB without 1m, ~10 MB with it. Crypto (24/7) uses about 4× more. Status: `/api/archive`. |
 | `OPENTICKER_UNIVERSE` | `true` | Fetch the daily symbol lists (Nasdaq Trader, TMX, Yahoo screener) for the symbol search. |
@@ -131,6 +153,7 @@ The automation then reads `trigger.json.symbol` and the other fields.
 - **Passwords:** scrypt hashes. Logins are throttled after repeated failures. Sessions are HttpOnly, SameSite=Lax cookies with a 30-day sliding expiry.
 - **Admin changes:** changing your password logs out your other sessions, and resetting or disabling a user logs them out. There is always at least one active admin.
 - **Cross-site requests:** state-changing requests must come from the app's own origin. If OpenTicker is reached through a proxy that rewrites the `Host` header, add the public origin to `OPENTICKER_ALLOWED_ORIGINS` (e.g. `https://charts.example.com`).
+- **Claude connector:** `/mcp`, `/.well-known/oauth-*` and `/api/oauth/*` are reachable without basic auth (Claude's servers can't send it); OAuth tokens protect them. See [Connect Claude](#connect-claude-mcp).
 - **Engine API:** the engine talks to the data service through `/api/internal/*`. nginx doesn't expose those paths, and they need a token that's generated in the data volume on first start.
 
 ## Backup
