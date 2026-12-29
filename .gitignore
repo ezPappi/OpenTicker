@@ -1,5 +1,6 @@
 .env
 web/node_modules
+engine/node_modules
 web/dist
 __pycache__/
 *.pyc
